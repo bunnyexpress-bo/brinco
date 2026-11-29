@@ -605,37 +605,19 @@ function textoAviso(L) {
     `.\n\nMira cada paquete, su código de retiro y dónde está, aquí:\n${enlaceVendedora(L.vendedora)}` +
     `\n\nPase a cada clienta su código de retiro. Sin código no se entrega.`;
 }
-function cajaCobroLote(L, recargar) {
+function cajaCobroLote(L) {
+  // Solo un resumen: el pago se marca al registrar cada paquete (o después con "Cobrar ahora").
   const activos = L.paquetes.filter(p => p.estado === "pendiente" || p.estado === "en_camino");
-  const porCobrar = activos.filter(p => Number(p.cobro.falta) > 0), pagados = activos.length - porCobrar.length;
   if (!activos.length) return null;
-  const elegidos = new Set();
-  const total = h("strong", { id: "lote-total" }, bs(0));
-  const metodo = segmentado("lote-metodo", [["efectivo", "Efectivo"], ["qr", "QR"]], "efectivo");
-  const boton = h("button", { class: "btn ancho", id: "lote-cobrar", disabled: true }, "Cobrar a la vendedora");
-  const checks = porCobrar.map(p => h("input", { type: "checkbox", "aria-label": "Paga " + p.codigo, onchange: e => { e.target.checked ? elegidos.add(p.id) : elegidos.delete(p.id); actualizar(); } }));
-  const actualizar = () => {
-    const t = porCobrar.filter(p => elegidos.has(p.id)).reduce((a, p) => a + Number(p.cobro.falta), 0);
-    total.textContent = bs(t); boton.disabled = !elegidos.size;
-    boton.textContent = elegidos.size ? `Cobrar ${bs(t)} a la vendedora (${elegidos.size})` : "Cobrar a la vendedora";
-  };
-  boton.addEventListener("click", () => intentar(async () => {
-    const r = ok(await sb.rpc("cobrar", { p_ids: [...elegidos], p_metodo: metodo.valor(), p_quien: "vendedora" }));
-    toast(`Cobrado ${bs(r.cobrado)} (${metodo.valor() === "qr" ? "QR" : "efectivo"})`, "bien");
-    await cargarPaquetesLote(); recargar();
-  }, boton));
+  const porCobrar = activos.filter(p => Number(p.cobro.falta) > 0);
+  const pagado = activos.reduce((a, p) => a + Number(p.cobro.pagado), 0);
+  const falta = porCobrar.reduce((a, p) => a + Number(p.cobro.falta), 0);
   return h("div", { class: "tarjeta", id: "cobro-lote" },
-    h("h2", {}, "¿La vendedora paga algunos ahora?"),
-    h("p", { class: "suave" }, "Marca solo los que paga ahora. Los demás los paga quien recoja." + (pagados ? ` Ya pagados: ${pagados}.` : "")),
-    porCobrar.length ? h("div", { class: "lista-simple" }, porCobrar.map((p, i) => h("label", { class: "fila" },
-      h("span", { class: "marca-check" }, checks[i]), h("span", { class: "cod crece" }, p.codigo),
-      h("span", { class: "chip" }, nombreTam(p.tamano)), h("strong", {}, bs(p.cobro.falta)))))
-      : h("div", { class: "ok-caja" }, "Todos los paquetes de este lote ya están pagados."),
-    porCobrar.length ? h("div", { class: "fila" },
-      h("button", { class: "btn sec chico", type: "button", onclick: () => { checks.forEach(c => { c.checked = true; }); porCobrar.forEach(p => elegidos.add(p.id)); actualizar(); } }, "Marcar todos"),
-      h("span", { class: "crece", style: "text-align:right" }, "Total ", total)) : null,
-    porCobrar.length ? metodo.nodo : null,
-    porCobrar.length ? boton : null);
+    h("h2", {}, "Pagos de este lote"),
+    h("div", { class: "lista-simple" },
+      h("div", { class: "fila" }, h("span", { class: "crece" }, `Pagados por la vendedora: ${activos.length - porCobrar.length}`), h("strong", { style: "color:var(--bien)" }, bs(pagado))),
+      h("div", { class: "fila" }, h("span", { class: "crece" }, `Por cobrar a quien recoja: ${porCobrar.length}`), h("strong", {}, bs(falta)))),
+    porCobrar.length ? h("p", { class: "suave" }, "Si la vendedora quiere pagar alguno después: Buscar y entregar → el paquete → Cobrar ahora.") : null);
 }
 function vistaAviso() {
   const L = E.lote, msg = textoAviso(L), tel = telWhatsapp(L.vendedora.telefono);
@@ -646,7 +628,7 @@ function vistaAviso() {
     h("div", { class: "pila", id: "resumen-destinos" }, res.map(([d, n]) =>
       h("div", { class: "destino-grande fila", style: "background:" + lugar(d).color + ";justify-content:space-between" },
         h("span", {}, lugar(d).nombre), h("span", { class: "numero-grande", style: "font-size:26px" }, n)))),
-    cajaCobroLote(L, () => { cerrar(); vistaAviso(); }),
+    cajaCobroLote(L),
     h("pre", { class: "mensaje", id: "mensaje-aviso" }, msg),
     tel ? h("a", { class: "btn verde ancho", href: `https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, target: "_blank", rel: "noopener", onclick: marcar }, "Abrir WhatsApp con el mensaje")
         : h("div", { class: "aviso-caja" }, "Esta vendedora no tiene celular registrado. Copia el mensaje y envíaselo."),
