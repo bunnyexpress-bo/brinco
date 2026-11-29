@@ -168,6 +168,7 @@ function traducir(m) {
   if (/row-level security|permission denied/i.test(m)) return "No tienes permiso para hacer esto.";
   if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return "Sin conexión a internet. Intenta de nuevo.";
   if (/Invalid login credentials/i.test(m)) return "Correo o contraseña incorrectos.";
+  if (/^Escribe el usuario de TikTok/.test(m)) return m;
   if (/Too Many Requests|rate limit/i.test(m)) return "Demasiadas consultas. Espera unos minutos y vuelve a intentar.";
   if (/paquetes_codigo_check/.test(m)) return "El código debe ser letras y luego números, por ejemplo Q0251.";
   if (/telefono_check|cliente_tel_check/.test(m)) return "El celular debe tener solo números (6 a 15 dígitos).";
@@ -222,6 +223,25 @@ function siguienteCodigo(c) {
 function destinoDeCodigo(c) {
   const m = /^([A-Z]+)/.exec(limpiarCodigo(c)); if (!m) return null;
   const s = E.series.find(x => x.letra === m[1] && x.activo); return s ? s.lugar_id : null;
+}
+function enlaceTiktok(t) {
+  t = String(t || "").trim(); if (!t) return "";
+  if (/^https?:\/\//i.test(t)) return t;
+  return "https://www.tiktok.com/@" + t.replace(/^@/, "");
+}
+function botonTiktok(url, texto, id) {
+  return h("a", { class: "btn ancho", id, href: url, target: "_blank", rel: "noopener", style: "background:#111;color:#fff" }, "♪ " + texto);
+}
+function piePublico() {
+  const pie = h("div", { class: "pila", id: "pie-bunny" });
+  sb.rpc("redes_bunny").then(r => {
+    const d = r.data || {}; if (!d.tiktok && !d.facebook && !d.whatsapp) return;
+    pon(pie, h("h2", {}, "Bunny Express"),
+      d.tiktok ? botonTiktok(d.tiktok, "Síguenos en TikTok", "pie-tiktok") : null,
+      d.facebook ? h("a", { class: "btn sec ancho", href: d.facebook, target: "_blank", rel: "noopener" }, "Facebook") : null,
+      d.whatsapp ? h("a", { class: "btn verde ancho", href: "https://wa.me/" + telWhatsapp(d.whatsapp), target: "_blank", rel: "noopener" }, "Escríbenos por WhatsApp · " + d.whatsapp) : null);
+  });
+  return pie;
 }
 function baseApp() { return location.origin + location.pathname; }
 function enlaceVendedora(v) { return v && v.enlace ? baseApp() + "?v=" + v.enlace : ""; }
@@ -481,7 +501,7 @@ async function vistaLote(m) {
     if (!/^[A-Z]{1,3}[0-9]{1,6}$/.test(c)) throw new Error("Escribe el código: letras y luego números, por ejemplo Q0251.");
     if (!destinoDeCodigo(c) && !destinoSel.value) throw new Error("Elige el destino del paquete.");
     const cel = soloDigitos(celCliente.value);
-    if (cel && !/^[67]\d{7}$/.test(cel)) throw new Error("El celular de la clienta debe tener 8 números y empezar con 6 o 7. Revísalo en el paquete o déjalo vacío.");
+    if (cel && !/^\d{8}$/.test(cel)) throw new Error("El celular de la clienta debe tener 8 números. Revísalo en el paquete o déjalo vacío.");
     return c;
   };
   const guardarPaquete = async archivo => {
@@ -1080,12 +1100,16 @@ VISTAS.vendedoras = async function (m) {
     if (t) cons = cons.or(d && d.length === t.length ? `telefono.like.*${d}*` : `nombre.ilike.*${t}*`);
     const vs = ok(await cons);
     pon(lista, ...(vs.length ? vs.map(v => h("div", { class: "pila", style: "gap:8px" },
-      h("div", {}, h("strong", {}, v.nombre), h("div", { class: "suave" }, v.telefono || "sin celular")),
+      h("div", {}, h("strong", {}, v.nombre), h("div", { class: "suave" }, (v.telefono || "sin celular") + (v.tiktok ? " · TikTok: " + v.tiktok.replace(/^https?:\/\/(www\.)?/, "") : ""))),
       h("div", { class: "fila" },
         h("button", { class: "btn sec chico", onclick: () => copiar(enlaceVendedora(v), "Enlace copiado") }, "Copiar enlace"),
         h("a", { class: "btn sec chico", href: enlaceVendedora(v), target: "_blank", rel: "noopener" }, "Ver su página"),
         v.telefono ? h("a", { class: "btn sec chico", target: "_blank", rel: "noopener",
           href: `https://wa.me/${telWhatsapp(v.telefono)}?text=${encodeURIComponent("Hola " + v.nombre + ", este es tu enlace de Bunny Express para ver tus paquetes y códigos de retiro:\n" + enlaceVendedora(v))}` }, "Enviar por WhatsApp") : null,
+        h("button", { class: "btn sec chico", onclick: () => intentar(async () => {
+          const f = await formulario("TikTok de " + v.nombre, [{ clave: "tiktok", etiqueta: "Usuario o enlace de TikTok", ayuda: "Ejemplo: @tiendahermosa. Déjalo vacío para quitarlo." }], v, "Guardar");
+          if (!f) return; ok(await sb.from("vendedoras").update({ tiktok: f.tiktok || null }).eq("id", v.id)); toast("TikTok guardado", "bien"); pintar();
+        }) }, "TikTok"),
         E.perfil.rol === "admin" ? h("button", { class: "btn rojo chico", onclick: () => intentar(async () => {
           ok(await sb.rpc("renovar_enlace", { p_vendedora: v.id })); toast("Enlace nuevo creado. El anterior ya no funciona.", "bien"); pintar();
         }) }, "Enlace nuevo") : null))) : [h("p", { class: "suave" }, "No hay vendedoras con ese nombre.")]));
@@ -1159,6 +1183,21 @@ VISTAS.config = async function (m) {
   });
   const AJ = [["intentos_despacho", "Salidas a un punto antes de quedarse en el local"], ["dias_borrar_fotos", "Días para borrar fotos de paquetes cerrados"],
     ["dias_devolver", "Días de calendario hasta devolver a la vendedora"], ["dias_gracia_vendedora", "Días extra para que la vendedora retire"]];
+  const editarRedes = () => intentar(async () => {
+    const v = await formulario("Redes de Bunny Express", [
+      { clave: "red_tiktok", etiqueta: "TikTok (usuario o enlace)", ayuda: "Ejemplo: @bunnyexpress" },
+      { clave: "red_facebook", etiqueta: "Facebook (enlace de la página)" },
+      { clave: "red_whatsapp", etiqueta: "WhatsApp de atención (número)", tipo: "tel" }], E.ajustes, "Guardar");
+    if (!v) return;
+    const val = { red_tiktok: enlaceTiktok(v.red_tiktok), red_facebook: v.red_facebook && !/^https?:\/\//i.test(v.red_facebook) ? "https://" + v.red_facebook : v.red_facebook,
+                  red_whatsapp: soloDigitos(v.red_whatsapp) };
+    for (const [k, x] of Object.entries(val)) {
+      const r = await sb.from("ajustes").update({ valor: x || "" }).eq("clave", k).select();
+      if (r.error) throw new Error(traducir(r.error.message));
+      if (!r.data.length) ok(await sb.from("ajustes").insert({ clave: k, valor: x || "" }));
+    }
+    toast("Redes guardadas", "bien"); ir("config");
+  });
   const editarAjustes = () => intentar(async () => {
     const v = await formulario("Ajustes", AJ.map(([clave, etiqueta]) => ({ clave, etiqueta, tipo: "number", obligatorio: true })), E.ajustes); if (!v) return;
     for (const [clave] of AJ) {
@@ -1184,6 +1223,10 @@ VISTAS.config = async function (m) {
         h("div", { class: "crece" }, h("strong", {}, f.fecha.split("-").reverse().join("/")), f.nombre ? " · " + f.nombre : ""),
         h("button", { class: "btn rojo chico", onclick: () => intentar(async () => { ok(await sb.from("feriados").delete().eq("fecha", f.fecha)); ir("config"); }) }, "Quitar"))))
         : h("p", { class: "suave" }, "No hay feriados cargados.")),
+    h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Redes de Bunny Express"), h("button", { class: "btn chico", id: "cfg-redes", onclick: editarRedes }, "Cambiar")),
+      h("p", { class: "suave" }, "Aparecen en la página de cada vendedora y en la consulta de la compradora."),
+      h("div", { class: "lista-simple" }, [["red_tiktok", "TikTok"], ["red_facebook", "Facebook"], ["red_whatsapp", "WhatsApp de atención"]].map(([k, t]) =>
+        h("div", { class: "fila" }, h("span", { class: "crece" }, t), h("strong", { style: "word-break:break-all" }, E.ajustes[k] || "—"))))),
     h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Ajustes"), h("button", { class: "btn chico", id: "cfg-ajustes", onclick: editarAjustes }, "Cambiar")),
       h("div", { class: "lista-simple" }, AJ.map(([clave, etiqueta]) => h("div", { class: "fila" }, h("span", { class: "crece" }, etiqueta), h("strong", {}, String(E.ajustes[clave] ?? "")))))));
 };
@@ -1304,7 +1347,7 @@ async function paginaVendedora(enlace) {
     const guardar = h("button", { class: "btn sec chico", type: "button" }, "Guardar");
     guardar.addEventListener("click", () => intentar(async () => {
       const t = soloDigitos(cel.value);
-      if (t && !/^[67]\d{7}$/.test(t)) throw new Error("El celular debe tener 8 números y empezar con 6 o 7.");
+      if (t && !/^\d{8}$/.test(t)) throw new Error("El celular debe tener 8 números.");
       const r = ok(await sb.rpc("guardar_clienta", { p_enlace: enlace, p_codigo: p.codigo, p_nombre: ali.value, p_celular: t }));
       Object.assign(p, { cliente_nombre: r.cliente_nombre, cliente_tel: r.cliente_tel });
       toast("Guardado", "bien"); pintar();
@@ -1335,6 +1378,13 @@ async function paginaVendedora(enlace) {
       ps.length ? null : h("p", { class: "suave" }, t ? "Ningún paquete con ese código." : "Todavía no tienes paquetes en Bunny Express."));
   };
   filtro.addEventListener("input", pintar);
+  const tk = h("input", { type: "text", id: "portal-tiktok", placeholder: "@tutienda", value: d.tiktok ? "@" + d.tiktok.replace(/^.*@/, "").replace(/\/.*$/, "") : "" });
+  if (d.tiktok && !/tiktok\.com\/@/.test(d.tiktok)) tk.value = d.tiktok;
+  const tkGuardar = h("button", { class: "btn sec chico", id: "portal-tiktok-guardar" }, "Guardar");
+  tkGuardar.addEventListener("click", () => intentar(async () => {
+    d.tiktok = ok(await sb.rpc("guardar_tiktok", { p_enlace: enlace, p_tiktok: tk.value }));
+    toast(d.tiktok ? "Tu TikTok aparecerá a tus compradoras" : "TikTok quitado", "bien");
+  }, tkGuardar));
   marcoPublico("Bunny Express",
     h("h1", {}, d.vendedora),
     h("div", { class: "rejilla2" },
@@ -1343,7 +1393,11 @@ async function paginaVendedora(enlace) {
     h("p", { class: "suave" }, "Toca “Enviar a mi clienta” para mandarle su código de retiro por WhatsApp."),
     filtro,
     h("button", { class: "btn sec ancho", onclick: () => paginaVendedora(enlace) }, "Actualizar"),
-    lista);
+    lista,
+    h("div", { class: "tarjeta" }, h("h2", {}, "Tu TikTok"),
+      h("p", { class: "suave" }, "Tus compradoras verán un botón para ver más de tus productos cuando consulten su paquete."),
+      h("div", { class: "fila" }, h("span", { class: "crece" }, tk), tkGuardar)),
+    piePublico());
   pintar();
 }
 function paginaConsulta(inicial) {
@@ -1360,7 +1414,9 @@ function paginaConsulta(inicial) {
       h("div", { style: "font-size:18px;font-weight:700" }, p.situacion.texto),
       p.por_cobrar !== null && p.por_cobrar !== undefined ? h("div", { class: Number(p.por_cobrar) > 0 ? "aviso-caja" : "ok-caja" },
         Number(p.por_cobrar) > 0 ? "Almacenaje a pagar al recoger: " + bs(p.por_cobrar) + " (efectivo o QR)" : "Almacenaje pagado ✓") : null,
-      p.situacion.clave === "listo" ? h("p", { class: "suave" }, "Presenta este código de retiro al recoger. Si mandas a otra persona, dale el código.") : null))
+      p.situacion.clave === "listo" ? h("p", { class: "suave" }, "Presenta este código de retiro al recoger. Si mandas a otra persona, dale el código.") : null,
+      p.tienda ? h("div", { class: "suave" }, "Tienda: " + p.tienda) : null,
+      p.tiktok ? botonTiktok(p.tiktok, "Ver más productos de " + p.tienda, "consulta-tiktok-tienda") : null))
       : [h("div", { class: "aviso-caja" }, "No encontramos paquetes con ese código. Revisa el número o pregunta a tu vendedora.")]));
   }, boton);
   boton.addEventListener("click", consultar);
@@ -1368,7 +1424,7 @@ function paginaConsulta(inicial) {
   marcoPublico("Bunny Express",
     h("h1", {}, "¿Dónde está mi paquete?"),
     h("p", { class: "suave" }, "Escribe el código de retiro de 6 números que te dio tu vendedora."),
-    h("div", { class: "tarjeta" }, cod, boton), res);
+    h("div", { class: "tarjeta" }, cod, boton), res, piePublico());
   if (inicial) { cod.value = inicial; consultar(); }
 }
 
