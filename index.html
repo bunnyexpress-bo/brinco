@@ -132,6 +132,7 @@ const PERMISOS = [
   ["ver_historial", "Ver el historial"],
   ["limpiar_fotos", "Limpiar fotos antiguas"],
   ["cambiar_precio", "Hacer descuentos"],
+  ["corregir", "Corregir paquetes: cambiar destino, cambiar tamaño y devolver a la vendedora"],
   ["ver_caja", "Ver la caja de todos los trabajadores"]
 ];
 const PALETA = ["#0B7786", "#0F3D40", "#E9B23C", "#E07A00", "#C0392B", "#D63384", "#8E44AD", "#1F6FEB", "#1E9E5A", "#0E8C8C", "#A0522D", "#6B7280"];
@@ -212,6 +213,7 @@ function lineasCobro(c) {
   return [
     h("div", { class: "fila" }, h("span", { class: "crece" }, nombreTam(c.tamano) + " · " + c.origen),
       h("span", { class: "suave" }, `${bs(c.base)} por ${c.incluidos} días + ${bs(c.extra_dia)}/día`)),
+    Number(c.cargos) > 0 ? h("div", { class: "fila" }, h("span", { class: "crece" }, "Cargos extra (cambio de etiqueta)"), h("span", {}, bs(c.cargos))) : null,
     h("div", { class: "fila" }, h("span", { class: "crece" }, `${c.dias} día(s) cobrables` + (c.dias_extra ? ` · ${c.dias_extra} extra` : "")),
       h("span", {}, "Total ", h("strong", {}, bs(c.total)))),
     h("div", { class: "fila" }, h("span", { class: "crece" }, "Pagado " + bs(c.pagado)),
@@ -715,17 +717,24 @@ async function vistaPaquete(id) {
     p.cobro ? h("div", { class: "tarjeta", id: "det-cobro" }, h("h2", {}, "Almacenaje"), lineasCobro(p.cobro), historialCobros) : null,
     fotos);
   if (p.estado === "pendiente") {
-    cuerpo.append(
+    const agregar = (...xs) => cuerpo.append(...xs.filter(x => x != null));
+    const cambioEtiqueta = Number(E.ajustes.tarifa_cambio_etiqueta ?? 1);
+    agregar(
       accion("Entregar", "verde", async () => { cerrar(); vistaEntregar([p], null); }),
-      lugar(p.ubicacion_id).tipo === "local" ? accion("Cambiar destino (etiqueta nueva)", "sec", async () => {
+      lugar(p.ubicacion_id).tipo === "local" && puede("corregir") ? accion("Cambiar destino (etiqueta nueva)", "sec", async () => {
         const v = await formulario("Cambiar destino de " + p.codigo, [
           { clave: "codigo", etiqueta: "Código de la etiqueta NUEVA", obligatorio: true,
             ayuda: "Pega una etiqueta con la letra del nuevo destino y escribe aquí su código. El código anterior queda guardado." },
           { clave: "destino_id", etiqueta: "Destino (solo si la letra no tiene uno)", tipo: "select",
-            opciones: [["", "Según la letra"], ...E.lugares.filter(l => l.activo && l.tipo !== "local").map(l => [l.id, l.nombre])] }],
+            opciones: [["", "Según la letra"], ...E.lugares.filter(l => l.activo && l.tipo !== "local").map(l => [l.id, l.nombre])] },
+          ...(cambioEtiqueta > 0 ? [
+          { clave: "cobrar", etiqueta: `Error de la vendedora: cobrar ${bs(cambioEtiqueta)} (desmarca si el error fue de Bunny Express)`, tipo: "check", defecto: true },
+          { clave: "metodo", etiqueta: `Si se cobra, ¿cómo paga los ${bs(cambioEtiqueta)}?`, tipo: "select",
+            opciones: [["", "Por cobrar (se suma al paquete)"], ["efectivo", "Pagado efectivo"], ["qr", "Pagado QR"]], defecto: "" }] : [])],
           null, "Cambiar destino");
         if (!v) return;
-        const args = { p_id: p.id, p_codigo: v.codigo }; if (v.destino_id) args.p_destino = Number(v.destino_id);
+        const args = { p_id: p.id, p_codigo: v.codigo, p_cobrar: !!v.cobrar, p_metodo: v.cobrar && v.metodo ? v.metodo : null };
+        if (v.destino_id) args.p_destino = Number(v.destino_id);
         const nuevo = ok(await sb.rpc("cambiar_destino", args));
         toast(`${p.codigo} ahora es ${nuevo}`, "bien"); recargar();
       }) : null,
@@ -739,14 +748,15 @@ async function vistaPaquete(id) {
           cliente_tel: soloDigitos(v.cliente_tel) || null, notas: v.notas || null }).eq("id", p.id));
         toast("Guardado", "bien"); recargar();
       }),
-      Number(p.cobro.falta) > 0 ? accion("Cobrar ahora " + bs(p.cobro.falta), "sec", async () => {
-        const v = await formulario("Cobrar " + bs(p.cobro.falta) + " de " + p.codigo, [
-          { clave: "quien", etiqueta: "¿Quién paga?", tipo: "select", opciones: [["vendedora", "La vendedora"], ["recoge", "Quien recoge"]], defecto: "vendedora" },
-          { clave: "metodo", etiqueta: "¿Cómo paga?", tipo: "select", opciones: [["efectivo", "Efectivo"], ["qr", "QR"]], defecto: "efectivo" }], null, "Cobrar " + bs(p.cobro.falta));
-        if (!v) return;
-        const r = ok(await sb.rpc("cobrar", { p_ids: [p.id], p_metodo: v.metodo, p_quien: v.quien }));
-        toast("Cobrado " + bs(r.cobrado), "bien"); recargar();
-      }) : null,
+      Number(p.cobro.falta) > 0 ? h("div", { class: "rejilla2" },
+        ...[["efectivo", "efectivo"], ["qr", "QR"]].map(([m, t]) => {
+          const b = h("button", { class: "btn sec ancho", id: "cobrar-" + m }, `Cobrar ${t} ${bs(p.cobro.falta)}`);
+          b.addEventListener("click", () => intentar(async () => {
+            const r = ok(await sb.rpc("cobrar", { p_ids: [p.id], p_metodo: m, p_quien: "vendedora" }));
+            toast(`Cobrado ${bs(r.cobrado)} (${t})`, "bien"); recargar();
+          }, b));
+          return b;
+        })) : null,
       Number(p.cobro.falta) > 0 && puede("cambiar_precio") ? accion("Descuento", "sec", async () => {
         const v = await formulario("Descuento en " + p.codigo, [
           { clave: "monto", etiqueta: "Monto a descontar (falta " + bs(p.cobro.falta) + ")", tipo: "dinero", obligatorio: true },
@@ -755,20 +765,20 @@ async function vistaPaquete(id) {
         const n = numero(v.monto); if (!(n > 0)) throw new Error("Escribe un monto válido, por ejemplo 1 o 1,50.");
         ok(await sb.rpc("descontar", { p_id: p.id, p_monto: n, p_motivo: v.motivo })); toast("Descuento aplicado", "bien"); recargar();
       }) : null,
-      Number(p.cobro.pagado) === 0 ? accion("Cambiar tamaño (" + nombreTam(p.tamano) + ")", "sec", async () => {
+      Number(p.cobro.pagado) === 0 && puede("corregir") ? accion("Cambiar tamaño (" + nombreTam(p.tamano) + ")", "sec", async () => {
         const v = await formulario("Tamaño de " + p.codigo, [{ clave: "tamano", etiqueta: "Tamaño", tipo: "select",
           opciones: TAMANOS.map(([k, t]) => [k, `${t} · ${bs(E.ajustes["tarifa_" + k])}` + (E.ajustes["ayuda_" + k] ? ` · ${E.ajustes["ayuda_" + k]}` : "")]), defecto: p.tamano }], null, "Cambiar");
         if (!v || v.tamano === p.tamano) return;
         ok(await sb.from("paquetes").update({ tamano: v.tamano }).eq("id", p.id));
         toast("Tamaño cambiado", "bien"); recargar();
       }) : null,
-      accion("Devolver a la vendedora", "sec", async () => {
+      puede("corregir") ? accion("Devolver a la vendedora", "sec", async () => {
         const falta = Number(p.cobro.falta);
         const v = await formulario("Devolver " + p.codigo, [{ clave: "motivo", etiqueta: "Motivo de la devolución", obligatorio: true },
           ...(falta > 0 ? [{ clave: "metodo", etiqueta: `La vendedora paga ${bs(falta)} de almacenaje`, tipo: "select", opciones: [["efectivo", "Efectivo"], ["qr", "QR"]], defecto: "efectivo" }] : [])],
           null, "Devolver");
         if (!v) return; ok(await sb.rpc("devolver_paquetes", { p_ids: [p.id], p_motivo: v.motivo, p_metodo: v.metodo || null })); toast("Devuelto a la vendedora", "bien"); recargar();
-      }));
+      }) : null);
     if (puede("anular")) cuerpo.append(accion("Anular (registro por error)", "rojo", async () => {
       const v = await formulario("Anular " + p.codigo, [{ clave: "motivo", etiqueta: "Motivo de la anulación", obligatorio: true }], null, "Anular");
       if (!v) return; ok(await sb.rpc("anular_paquete", { p_id: p.id, p_motivo: v.motivo })); toast("Anulado", "bien"); recargar();
@@ -1045,12 +1055,13 @@ VISTAS.precios = async function (m) {
         { clave: "ayuda_" + k, etiqueta: t + ": ayuda para el trabajador (ej. bolsa negra)" }]),
       { clave: "dias_incluidos", etiqueta: "Días incluidos en ese precio", tipo: "number", obligatorio: true },
       { clave: "tarifa_dia_extra", etiqueta: "Cada día extra (Bs)", tipo: "dinero", obligatorio: true },
+      { clave: "tarifa_cambio_etiqueta", etiqueta: "Cambio de etiqueta por error de la vendedora (Bs, 0 = no se cobra)", tipo: "dinero", obligatorio: true },
       { clave: "cobrar_domingos", etiqueta: "Contar los domingos", tipo: "check" },
       { clave: "cobrar_feriados", etiqueta: "Contar los feriados", tipo: "check" }],
       { ...E.ajustes, cobrar_domingos: A("cobrar_domingos") === true, cobrar_feriados: A("cobrar_feriados") === true }, "Guardar tarifa");
     if (!v) return;
     for (const [k] of TAMANOS) v["ayuda_" + k] = String(v["ayuda_" + k] || "").trim();
-    for (const k of [...TAMANOS.map(([t]) => "tarifa_" + t), "tarifa_dia_extra"]) { const n = numOVacio(v[k], "Precio"); if (n === null) throw new Error("Falta un precio."); v[k] = n; }
+    for (const k of [...TAMANOS.map(([t]) => "tarifa_" + t), "tarifa_dia_extra", "tarifa_cambio_etiqueta"]) { const n = numOVacio(v[k], "Precio"); if (n === null) throw new Error("Falta un precio."); v[k] = n; }
     v.dias_incluidos = Number(v.dias_incluidos); if (!Number.isInteger(v.dias_incluidos) || v.dias_incluidos < 0) throw new Error("Los días incluidos deben ser un número entero.");
     for (const k of Object.keys(v)) if (JSON.stringify(v[k]) !== JSON.stringify(A(k))) ok(await sb.from("ajustes").update({ valor: v[k] }).eq("clave", k));
     toast("Tarifa guardada. Se aplica a los paquetes que entren desde ahora.", "bien"); ir("precios");
@@ -1092,6 +1103,7 @@ VISTAS.precios = async function (m) {
         TAMANOS.map(([k, t]) => h("div", { class: "fila" }, h("span", { class: "crece" }, t, A("ayuda_" + k) ? h("div", { class: "suave" }, A("ayuda_" + k)) : null),
           h("strong", {}, `${bs(A("tarifa_" + k))} por ${A("dias_incluidos")} días`))),
         h("div", { class: "fila" }, h("span", { class: "crece" }, "Cada día extra"), h("strong", {}, bs(A("tarifa_dia_extra")))),
+        h("div", { class: "fila" }, h("span", { class: "crece" }, "Cambio de etiqueta (error de la vendedora)"), h("strong", {}, bs(A("tarifa_cambio_etiqueta") ?? 1))),
         h("div", { class: "fila" }, h("span", { class: "crece" }, "Domingos y feriados"), h("strong", {},
           (A("cobrar_domingos") === true ? "se cuentan domingos" : "no se cuentan domingos") + " · " + (A("cobrar_feriados") === true ? "se cuentan feriados" : "no se cuentan feriados"))))),
     h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Precios especiales"), h("button", { class: "btn chico", id: "precios-nuevo-especial", onclick: () => editarEspecial(null) }, "+ Agregar")),
