@@ -68,6 +68,10 @@
   .pestanas-punto { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .pestanas-punto .btn { min-height: 44px; }
   .pago-punto { font-size: 20px; text-align: center; }
+  .ali-datos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .ali-datos > div { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 6px 2px; border-radius: 10px; background: var(--fondo, #f4ecdc); min-width: 0; }
+  .ali-datos strong { font-size: 20px; line-height: 1.1; }
+  .ali-datos span { font-size: 11.5px; opacity: .75; line-height: 1.2; }
 
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; background: #efe8d4; white-space: nowrap; }
   .chip .punto { width: 10px; height: 10px; border-radius: 50%; flex: none; }
@@ -209,7 +213,25 @@ function selectorTamano(id, inicial) {
   const botones = TAMANOS.map(([v, t]) => h("button", { type: "button", id: id + "-" + v, class: "btn " + (v === inicial ? "" : "sec"),
     onclick: () => { valor = v; botones.forEach((b, i) => { b.className = "btn " + (TAMANOS[i][0] === v ? "" : "sec"); }); } },
     h("span", {}, t), h("span", {}, bs(E.ajustes["tarifa_" + v])), E.ajustes["ayuda_" + v] ? h("small", {}, E.ajustes["ayuda_" + v]) : null));
-  return { nodo: h("div", { class: "tamanos", role: "group", "aria-label": "Tamaño" }, botones), valor: () => valor };
+  return { nodo: h("div", { class: "tamanos", role: "group", "aria-label": "Tamaño" }, botones), valor: () => valor,
+    precios: fn => botones.forEach((b, i) => { b.children[1].textContent = bs(fn(TAMANOS[i][0])); }) };
+}
+// Precio de un tamaño según el destino (Zona Sur tiene precio propio)
+function precioEn(destinoId, k) { const l = lugar(destinoId) || {}; const p = l["precio_" + k]; return p !== null && p !== undefined ? p : E.ajustes["tarifa_" + k]; }
+function almacenajeDelAliado(destinoId) { return (lugar(destinoId) || {}).acuerdo_tipo === "aliado"; }
+function resaltar(k) { document.querySelectorAll("nav.pestanas button").forEach(b => b.classList.toggle("activa", b.id === "tab-" + k)); }
+function textoAcuerdo(a) {
+  const t = a.acuerdo_tipo, nom = a.punto || a.nombre;
+  const tras = a.traslado_para_aliado && Number(a.traslado) > 0 ? ` Por cada paquete que sale hacia ${nom}, el traslado de ${bs(a.traslado)} es para el aliado.` : "";
+  if (t === "fijo") return `Por cada paquete que cobra ${nom}, da ${bs(a.acuerdo_cobrado)} a Bunny Express. Por cada paquete que llega ya pagado, Bunny Express le da ${bs(a.acuerdo_pagado)}. Los días extra son del aliado.` + tras;
+  if (t === "porcentaje") return `El almacenaje se reparte: ${Number(a.acuerdo_porcentaje)} % para ${nom} y el resto para Bunny Express. Los días extra son del aliado. Si llega ya pagado, Bunny Express le da su parte.` + tras;
+  if (t === "aliado") return `El almacenaje es todo de ${nom}. Bunny Express solo cobra el traslado.` + tras;
+  return "No hay cuenta de plata entre Bunny Express y este aliado." + tras;
+}
+function avisoGeneral() {
+  const caja = h("div", { id: "aviso-general" });
+  sb.rpc("redes_bunny").then(r => { if (r.data && r.data.aviso) pon(caja, h("div", { class: "aviso-caja" }, h("strong", {}, "⚠ Aviso: "), r.data.aviso)); });
+  return caja;
 }
 const MOMENTOS = { al_dejar: "al dejar", despues: "después", al_recoger: "al recoger", devolucion: "devolución", descuento: "descuento" };
 function lineasCobro(c) {
@@ -274,7 +296,8 @@ function lineasCuenta(s, punto) {
   const neto = Number(s.neto);
   return h("div", { class: "lista-simple" },
     h("div", { class: "fila" }, h("span", { class: "crece" }, `Cobrados por ${punto}: ${s.cobrados}`), h("span", {}, bs(s.a_bunny) + " para Bunny")),
-    h("div", { class: "fila" }, h("span", { class: "crece" }, `Llegaron ya pagados: ${s.pagados}`), h("span", {}, bs(s.a_punto) + " para " + punto)),
+    h("div", { class: "fila" }, h("span", { class: "crece" }, `Llegaron ya pagados: ${s.pagados}`), h("span", {}, bs(Number(s.a_punto) - Number(s.a_punto_traslado || 0)) + " para " + punto)),
+    Number(s.traslados) > 0 ? h("div", { class: "fila" }, h("span", { class: "crece" }, `Traslados que salieron: ${s.traslados}`), h("span", {}, bs(s.a_punto_traslado) + " para " + punto)) : null,
     h("div", { class: "fila" }, h("strong", { class: "crece" }, neto > 0 ? `${punto} paga a Bunny Express` : neto < 0 ? `Bunny Express paga a ${punto}` : "Quedan a mano"),
       h("strong", { class: "neto-cuenta" }, bs(Math.abs(neto)))));
 }
@@ -430,7 +453,7 @@ function marco() {
       : lugaresPropios().map(op);
   })());
   selector.value = String(E.lugarId);
-  const tabs = [["recibir", "Recibir"], ["buscar", "Buscar y entregar"], ["despacho", "Despacho"], ["mas", "Más"]];
+  const tabs = [["recibir", "Recibir"], ["buscar", "Buscar y entregar"], ["alianzas", "Alianzas"], ["mas", "Más"]];
   pon($app, 
     h("header", { class: "barra" }, h("span", { class: "marca" }, "Brinco"), selector),
     h("main", { id: "principal" }),
@@ -529,9 +552,27 @@ async function vistaLote(m) {
     else if (/^[A-Z]+/.test(c)) pon(destinoCaja, h("div", { class: "aviso-caja" }, "Esa letra no tiene destino configurado. Elígelo:"), destinoSel);
     else pon(destinoCaja);
   };
-  codigo.addEventListener("input", pintarDestino); pintarDestino();
   const tam = selectorTamano("tamano", "peque");
   const pago = segmentado("pago", [["pendiente", "Por cobrar"], ["efectivo", "Pagado efectivo"], ["qr", "Pagado QR"]], "pendiente");
+  const trasMetodo = segmentado("traslado", [["efectivo", "Efectivo"], ["qr", "QR"]], "efectivo");
+  const campoPago = h("div", { class: "campo pago3", id: "campo-pago" }, "Pago", pago.nodo);
+  const notaAliado = h("div", { class: "suave", id: "nota-aliado", hidden: true });
+  const campoTraslado = h("div", { class: "campo", id: "campo-traslado", hidden: true });
+  const destinoActual = () => { const c = limpiarCodigo(codigo.value); return destinoDeCodigo(c) || Number(destinoSel.value) || null; };
+  const ajustarAlDestino = () => {
+    const d = destinoActual(), l = d ? lugar(d) : null;
+    tam.precios(k => precioEn(d, k));
+    const delAliado = !!(l && almacenajeDelAliado(d));
+    campoPago.hidden = delAliado;
+    notaAliado.hidden = !delAliado;
+    if (delAliado) notaAliado.textContent = `El almacenaje lo cobra ${l.aliado || l.nombre} al entregar.`;
+    const tras = l ? Number(l.traslado || 0) : 0;
+    campoTraslado.hidden = !(tras > 0);
+    if (tras > 0) pon(campoTraslado, h("strong", {}, `Traslado a ${l.nombre}: ${bs(tras)} · se paga ahora`), trasMetodo.nodo);
+  };
+  codigo.addEventListener("input", () => { pintarDestino(); ajustarAlDestino(); });
+  destinoSel.addEventListener("change", ajustarAlDestino);
+  pintarDestino(); ajustarAlDestino();
   const celCliente = h("input", { type: "tel", id: "cliente-cel", inputMode: "numeric", autocomplete: "off", maxLength: 12, placeholder: "Ej. 72516737" });
   const aliasCliente = h("input", { type: "text", id: "cliente-alias", autocomplete: "off", placeholder: "Ej. Tu osita, Pao" });
 
@@ -556,10 +597,17 @@ async function vistaLote(m) {
     try {
       const p = ok(await sb.from("paquetes").insert(fila).select("id,codigo").single());
       L.ultimo = p.codigo;
-      if (pago.valor() !== "pendiente") {
+      const dst = destinoActual(), delAliado = almacenajeDelAliado(dst), tras = Number((lugar(dst) || {}).traslado || 0);
+      let nota = "";
+      if (!delAliado && pago.valor() !== "pendiente") {
         try { ok(await sb.rpc("cobrar", { p_ids: [p.id], p_metodo: pago.valor(), p_quien: "vendedora" })); }
-        catch (e) { toast(p.codigo + " guardado, pero el pago no se registró: " + traducir(e.message) + ". Cóbralo con “Cobrar ahora”.", "mal"); ir("recibir"); return; }
-      }
+        catch (e) { toast(p.codigo + " guardado, pero el pago no se registró: " + traducir(e.message) + ". Cóbralo al abrir el paquete.", "mal"); ir("recibir"); return; }
+        nota = " · pagado " + (pago.valor() === "qr" ? "QR" : "efectivo");
+      } else if (tras > 0) {
+        try { ok(await sb.rpc("cobrar_traslado", { p_ids: [p.id], p_metodo: trasMetodo.valor() })); }
+        catch (e) { toast(p.codigo + " guardado, pero el traslado no se registró: " + traducir(e.message) + ". Cóbralo al abrir el paquete.", "mal"); ir("recibir"); return; }
+        nota = ` · traslado ${bs(tras)} ${trasMetodo.valor() === "qr" ? "QR" : "efectivo"}` + (delAliado ? " · almacenaje lo cobra el aliado" : " · almacenaje por cobrar");
+      } else nota = delAliado ? " · almacenaje lo cobra el aliado" : " · por cobrar";
       if (archivo) {
         try {
           const blob = await comprimirFoto(archivo), ruta = `${p.id}/${Date.now()}.jpg`;
@@ -567,7 +615,7 @@ async function vistaLote(m) {
           ok(await sb.from("fotos").insert({ paquete_id: p.id, ruta }));
         } catch (e) { toast("Paquete guardado, pero la foto no se subió: " + traducir(e.message), "mal"); ir("recibir"); return; }
       }
-      toast(p.codigo + " guardado" + (pago.valor() === "pendiente" ? " · por cobrar" : " · pagado " + (pago.valor() === "qr" ? "QR" : "efectivo")), "bien");
+      toast(p.codigo + " guardado" + nota, "bien");
       ir("recibir");
     } finally { botonFoto.disabled = guardar.disabled = false; botonFoto.textContent = "📷 Foto y guardar"; }
   };
@@ -600,7 +648,7 @@ async function vistaLote(m) {
     h("div", { class: "tarjeta" },
       h("label", { class: "campo" }, "Código de la etiqueta", codigo), destinoCaja,
       h("div", { class: "campo" }, "Tamaño", tam.nodo),
-      h("div", { class: "campo pago3" }, "Pago", pago.nodo),
+      campoPago, notaAliado, campoTraslado,
       h("div", { class: "rejilla2" }, h("label", { class: "campo" }, "Celular de la clienta", celCliente), h("label", { class: "campo" }, "Alias (opcional)", aliasCliente)),
       foto, botonFoto, previa, guardar),
     L.paquetes.length ? h("div", { class: "tarjeta" },
@@ -763,7 +811,7 @@ async function vistaPaquete(id) {
           cliente_tel: soloDigitos(v.cliente_tel) || null, notas: v.notas || null }).eq("id", p.id));
         toast("Guardado", "bien"); recargar();
       }),
-      Number(p.cobro.falta) > 0 ? h("div", { class: "rejilla2" },
+      Number(p.cobro.falta) > 0 && !almacenajeDelAliado(p.destino_id) ? h("div", { class: "rejilla2" },
         ...[["efectivo", "efectivo"], ["qr", "QR"]].map(([m, t]) => {
           const b = h("button", { class: "btn sec ancho", id: "cobrar-" + m }, `Cobrar ${t} ${bs(p.cobro.falta)}`);
           b.addEventListener("click", () => intentar(async () => {
@@ -772,6 +820,17 @@ async function vistaPaquete(id) {
           }, b));
           return b;
         })) : null,
+      almacenajeDelAliado(p.destino_id) && Number(p.cobro.cargos) > Number(p.cobro.pagado) ? h("div", { class: "rejilla2" },
+        ...[["efectivo", "efectivo"], ["qr", "QR"]].map(([m, t]) => {
+          const falta = Number(p.cobro.cargos) - Number(p.cobro.pagado);
+          const b = h("button", { class: "btn sec ancho", id: "traslado-" + m }, `Cobrar traslado ${t} ${bs(falta)}`);
+          b.addEventListener("click", () => intentar(async () => {
+            const r = ok(await sb.rpc("cobrar_traslado", { p_ids: [p.id], p_metodo: m }));
+            toast(`Traslado cobrado ${bs(r)} (${t})`, "bien"); recargar();
+          }, b));
+          return b;
+        })) : null,
+      almacenajeDelAliado(p.destino_id) ? h("p", { class: "suave" }, "El almacenaje de este paquete lo cobra " + (lugar(p.destino_id).aliado || lugar(p.destino_id).nombre) + " al entregar.") : null,
       Number(p.cobro.falta) > 0 && puede("cambiar_precio") ? accion("Descuento", "sec", async () => {
         const v = await formulario("Descuento en " + p.codigo, [
           { clave: "monto", etiqueta: "Monto a descontar (falta " + bs(p.cobro.falta) + ")", tipo: "dinero", obligatorio: true },
@@ -900,6 +959,7 @@ function vistaEntregar(paquetes, codigoPrevio) {
    DESPACHO
    ===================================================================== */
 VISTAS.despacho = async function (m) {
+  resaltar("mas");
   const ds = ok(await sb.from("despachos").select("*").or(`origen_id.eq.${E.lugarId},destino_id.eq.${E.lugarId}`).order("creado_en", { ascending: false }).limit(20));
   let cuentas = {};
   if (ds.length) {
@@ -919,8 +979,9 @@ VISTAS.despacho = async function (m) {
                 : h("span", { class: "chip estado-pendiente" }, "Completo"));
       })) : h("p", { class: "suave" }, "Todavía no hay despachos.")));
 };
-VISTAS.despacho_nuevo = async function (m) {
-  E.pestana = "despacho"; document.getElementById("tab-despacho").classList.add("activa");
+VISTAS.despacho_nuevo = async function (m, destinoInicial, desde) {
+  const volver = desde || "despacho";
+  E.pestana = volver; resaltar(volver === "alianzas" ? "alianzas" : "mas");
   const destinos = lugaresDeTrabajo().filter(l => l.id !== E.lugarId);
   const sel = h("select", { id: "desp-destino" }, h("option", { value: "" }, "Elige a dónde van…"), destinos.map(l => h("option", { value: String(l.id) }, l.nombre)));
   const soloDestino = h("input", { type: "checkbox", id: "desp-solo", checked: true });
@@ -944,23 +1005,25 @@ VISTAS.despacho_nuevo = async function (m) {
   soloDestino.addEventListener("change", pintar);
   boton.addEventListener("click", () => intentar(async () => {
     const id = ok(await sb.rpc("iniciar_despacho", { p_origen: E.lugarId, p_destino: Number(sel.value), p_paquetes: [...elegidos] }));
-    toast(`Despacho creado con ${elegidos.size} paquete(s)`, "bien"); ir("despacho_ver", id);
+    toast(`Despacho creado con ${elegidos.size} paquete(s)`, "bien"); ir("despacho_ver", id, volver);
   }, boton));
-  pon(m, h("div", { class: "fila" }, h("h1", { class: "crece" }, "Nuevo despacho"), h("button", { class: "btn sec chico", onclick: () => ir("despacho") }, "Volver")),
+  pon(m, h("div", { class: "fila" }, h("h1", { class: "crece" }, "Nuevo despacho"), h("button", { class: "btn sec chico", onclick: () => ir(volver) }, "Volver")),
     h("p", { class: "suave" }, "Salen de " + lugar(E.lugarId).nombre + ". Hay " + ps.length + " paquete(s) pendientes aquí."),
     h("div", { class: "tarjeta" }, h("label", { class: "campo" }, "Destino", sel),
       h("label", { class: "marca-check" }, soloDestino, "Mostrar solo los que van a ese destino"), lista, boton));
+  if (destinoInicial && destinos.some(l => l.id === Number(destinoInicial))) { sel.value = String(destinoInicial); soloDestino.checked = true; }
   pintar();
 };
-VISTAS.despacho_ver = async function (m, id) {
-  E.pestana = "despacho"; document.getElementById("tab-despacho").classList.add("activa");
+VISTAS.despacho_ver = async function (m, id, desde) {
+  const volver = desde || "despacho";
+  E.pestana = volver; resaltar(volver === "alianzas" ? "alianzas" : "mas");
   const d = ok(await sb.from("despachos").select("*").eq("id", id).single());
   const its = ok(await sb.from("despacho_items").select("paquete_id,recibido,recibido_en,paquetes(codigo)").eq("despacho_id", id));
   its.sort((a, b) => a.paquetes.codigo.localeCompare(b.paquetes.codigo));
   const faltan = its.filter(i => !i.recibido);
   const confirmarUno = (i, donde) => intentar(async () => {
     const args = { p_despacho: id, p_paquete: i.paquete_id }; if (donde) args.p_lugar = donde;
-    ok(await sb.rpc("confirmar_llegada", args)); ir("despacho_ver", id);
+    ok(await sb.rpc("confirmar_llegada", args)); ir("despacho_ver", id, volver);
   });
   const rapido = h("input", { type: "text", class: "codigo", id: "desp-codigo", placeholder: "Código que llegó", autocomplete: "off", autocapitalize: "characters" });
   rapido.addEventListener("keydown", e => {
@@ -971,7 +1034,7 @@ VISTAS.despacho_ver = async function (m, id) {
     confirmarUno(i);
   });
   pon(m, 
-    h("div", { class: "fila" }, h("h1", { class: "crece" }, lugar(d.origen_id).nombre + " → " + lugar(d.destino_id).nombre), h("button", { class: "btn sec chico", onclick: () => ir("despacho") }, "Volver")),
+    h("div", { class: "fila" }, h("h1", { class: "crece" }, lugar(d.origen_id).nombre + " → " + lugar(d.destino_id).nombre), h("button", { class: "btn sec chico", onclick: () => ir(volver) }, "Volver")),
     h("p", { class: "suave" }, "Salió " + fecha(d.creado_en) + (d.estado === "cerrado" ? " · cerrado " + fecha(d.cerrado_en) : " · en camino")),
     h("div", { class: "rejilla2" },
       h("div", { class: "tarjeta" }, h("span", { class: "suave" }, "Llegaron"), h("span", { class: "numero-grande", id: "desp-llegaron" }, (its.length - faltan.length) + " / " + its.length)),
@@ -1004,6 +1067,7 @@ VISTAS.mas = async function (m) {
     h("p", { class: "suave" }, E.perfil.nombre + " · " + (E.perfil.rol === "admin" ? "Administrador" : "Trabajador")),
     op("mas-resumen", "Resumen de paquetes", "Cuántos hay en cada lugar y cuáles llevan más días", "resumen"),
     op("mas-caja", "Caja", puede("ver_caja") ? "Lo cobrado por día y por trabajador" : "Lo que cobraste hoy, en efectivo y QR", "caja"),
+    op("mas-despacho", "Despacho", "Mover paquetes entre planta baja y segundo piso, y ver todos los envíos", "despacho"),
     op("mas-vendedoras", "Vendedoras", "Su enlace para ver sus paquetes y códigos de retiro", "vendedoras"),
     puede("ver_caja") ? op("mas-cuentas", "Cuentas con puntos", "Correos y otros aliados: cuánto te dan y cuánto les das, por semana", "cuentas") : null,
     puede("configurar") ? op("mas-precios", "Precios y promociones", "Tarifas, precios especiales por vendedora y promociones", "precios") : null,
@@ -1200,17 +1264,29 @@ VISTAS.config = async function (m) {
     { clave: "dias", etiqueta: "Días de despacho", tipo: "dias", defecto: [1, 2, 3, 4, 5, 6] },
     { clave: "despacha_feriados", etiqueta: "También se despacha en feriados", tipo: "check" },
     { clave: "pide_codigo", etiqueta: "Exigir código de retiro al entregar", tipo: "check", defecto: true },
-    { clave: "acuerdo_cobrado", etiqueta: "Solo puntos aliados: el punto te da por cada paquete que cobra (Bs)", tipo: "dinero", defecto: "0.50" },
-    { clave: "acuerdo_pagado", etiqueta: "Solo puntos aliados: tú le das por cada paquete que llega ya pagado (Bs)", tipo: "dinero", defecto: "1.50" },
+    { clave: "aliado", etiqueta: "Nombre del aliado (ej. Yaaaapues Paquetería)" },
+    { clave: "horario", etiqueta: "Horario de atención" },
+    { clave: "aviso", etiqueta: "Aviso (ej. por bloqueos). Vacío = sin aviso", tipo: "area" },
+    { clave: "traslado", etiqueta: "Traslado que paga la vendedora al dejar (Bs, 0 = gratis)", tipo: "dinero", defecto: "0" },
+    { clave: "traslado_para_aliado", etiqueta: "El traslado es para el aliado (se lo das tú)", tipo: "check" },
+    ...TAMANOS.map(([k, t]) => ({ clave: "precio_" + k, etiqueta: `${t}: precio en este punto (vacío = precio general)`, tipo: "dinero" })),
+    { clave: "cobra_dias_extra", etiqueta: "Se cobran días extra en este punto", tipo: "check", defecto: true },
+    { clave: "acuerdo_tipo", etiqueta: "Acuerdo de plata", tipo: "select", defecto: "ninguno", opciones: [
+      ["ninguno", "Sin acuerdo"], ["fijo", "Fijo (como Correos): te da un monto por cobrado, le das otro por ya pagado"],
+      ["porcentaje", "Porcentaje (como Ceibo): se reparten el almacenaje"], ["aliado", "El almacenaje es todo del aliado (solo cobras traslado)"]] },
+    { clave: "acuerdo_cobrado", etiqueta: "Fijo: el punto te da por cada paquete que cobra (Bs)", tipo: "dinero", defecto: "0.50" },
+    { clave: "acuerdo_pagado", etiqueta: "Fijo: tú le das por cada paquete que llega ya pagado (Bs)", tipo: "dinero", defecto: "1.50" },
+    { clave: "acuerdo_porcentaje", etiqueta: "Porcentaje: parte del aliado (%)", tipo: "number", defecto: 50 },
     { clave: "activo", etiqueta: "Activo", tipo: "check", defecto: true }];
   const editarLugar = l => intentar(async () => {
     const v = await formulario(l ? "Editar " + l.nombre : "Nuevo lugar", camposLugar, l); if (!v) return;
     const fila = { ...v, direccion: v.direccion || null };
-    for (const k of ["acuerdo_cobrado", "acuerdo_pagado"]) {
-      const n = Number(String(v[k] || "0").replace(",", "."));
-      if (!Number.isFinite(n) || n < 0) throw new Error("Escribe montos válidos para el acuerdo, por ejemplo 0,50.");
-      fila[k] = n;
-    }
+    const num = (x, vacio) => { const t = String(x ?? "").trim(); if (!t) return vacio; const n = Number(t.replace(",", "."));
+      if (!Number.isFinite(n) || n < 0) throw new Error("Revisa los montos: escribe números como 0,50 o 3."); return n; };
+    for (const k of ["acuerdo_cobrado", "acuerdo_pagado", "traslado"]) fila[k] = num(v[k], 0);
+    for (const [k] of TAMANOS) fila["precio_" + k] = num(v["precio_" + k], null);
+    fila.acuerdo_porcentaje = Math.min(100, num(v.acuerdo_porcentaje, 50));
+    for (const k of ["aliado", "horario", "aviso"]) fila[k] = String(v[k] || "").trim() || null;
     ok(l ? await sb.from("lugares").update(fila).eq("id", l.id) : await sb.from("lugares").insert(fila));
     toast("Guardado", "bien"); await cargarBase(); marco(); ir("config");
   });
@@ -1251,6 +1327,14 @@ VISTAS.config = async function (m) {
     }
     toast("Redes guardadas", "bien"); ir("config");
   });
+  const editarAviso = () => intentar(async () => {
+    const v = await formulario("Aviso para las compradoras", [{ clave: "aviso_general", etiqueta: "Aviso (ej. Por bloqueos, hoy atendemos de 10:00 a 15:00). Vacío = sin aviso", tipo: "area" }], E.ajustes, "Guardar");
+    if (!v) return;
+    const r = await sb.from("ajustes").update({ valor: v.aviso_general || "" }).eq("clave", "aviso_general").select();
+    if (r.error) throw new Error(traducir(r.error.message));
+    if (!r.data.length) ok(await sb.from("ajustes").insert({ clave: "aviso_general", valor: v.aviso_general || "" }));
+    toast(v.aviso_general ? "Aviso publicado" : "Aviso quitado", "bien"); await cargarBase(); ir("config");
+  });
   const editarAjustes = () => intentar(async () => {
     const v = await formulario("Ajustes", AJ.map(([clave, etiqueta]) => ({ clave, etiqueta, tipo: "number", obligatorio: true })), E.ajustes); if (!v) return;
     for (const [clave] of AJ) {
@@ -1263,6 +1347,7 @@ VISTAS.config = async function (m) {
     h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Lugares"), h("button", { class: "btn chico", id: "cfg-nuevo-lugar", onclick: () => editarLugar(null) }, "+ Agregar")),
       h("div", { class: "lista-simple" }, E.lugares.map(l => h("div", { class: "fila toca", onclick: () => editarLugar(l) },
         h("div", { class: "crece" }, chipLugar(l.id), " ", l.activo ? null : h("span", { class: "chip estado-anulado" }, "Desactivado"),
+          l.aliado ? h("div", {}, l.aliado) : null, l.aviso ? h("div", { class: "suave" }, "⚠ " + l.aviso) : null,
           h("div", { class: "suave" }, ({ local: "Local propio", destino: "Se recoge en los locales", punto: "Punto de entrega" }[l.tipo] || l.tipo) + " · " + (l.dias || []).map(d => DIAS[d - 1]).join(" ") +
             " · letras: " + (E.series.filter(s => s.lugar_id === l.id && s.activo).map(s => s.letra).join(", ") || "ninguna"))),
         l.tipo === "punto" && l.enlace ? h("button", { class: "btn chico", id: "cfg-enlace-" + l.id, onclick: e => { e.stopPropagation(); hojaEnlacePunto(l); } }, "Enlace") : null,
@@ -1277,6 +1362,9 @@ VISTAS.config = async function (m) {
         h("div", { class: "crece" }, h("strong", {}, f.fecha.split("-").reverse().join("/")), f.nombre ? " · " + f.nombre : ""),
         h("button", { class: "btn rojo chico", onclick: () => intentar(async () => { ok(await sb.from("feriados").delete().eq("fecha", f.fecha)); ir("config"); }) }, "Quitar"))))
         : h("p", { class: "suave" }, "No hay feriados cargados.")),
+    h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Aviso para las compradoras"), h("button", { class: "btn chico", id: "cfg-aviso", onclick: editarAviso }, "Cambiar")),
+      h("p", { class: "suave" }, "Por ejemplo por bloqueos. Sale arriba en la consulta de la compradora."),
+      E.ajustes.aviso_general ? h("div", { class: "aviso-caja", id: "cfg-aviso-texto" }, E.ajustes.aviso_general) : h("p", { class: "suave" }, "Sin aviso.")),
     h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Redes de Bunny Express"), h("button", { class: "btn chico", id: "cfg-redes", onclick: editarRedes }, "Cambiar")),
       h("p", { class: "suave" }, "Aparecen en la página de cada vendedora y en la consulta de la compradora."),
       h("div", { class: "lista-simple" }, [["red_tiktok", "TikTok"], ["red_facebook", "Facebook"], ["red_whatsapp", "WhatsApp de atención"]].map(([k, t]) =>
@@ -1536,7 +1624,7 @@ async function paginaPunto(enlace, pestana) {
     let limite = 40;
     const tarjeta = p => {
       const tel = p.cliente_tel ? telWhatsapp(p.cliente_tel) : "";
-      const msg = `Hola${p.cliente_nombre ? " " + p.cliente_nombre : ""}, tu paquete de ${p.tienda} (${p.codigo}) ya llegó a ${d.punto}` + (d.direccion ? ` (${d.direccion})` : "") +
+      const msg = `Hola${p.cliente_nombre ? " " + p.cliente_nombre : ""}, tu paquete de ${p.tienda} (${p.codigo}) ya llegó a ${d.punto}` + (d.aliado ? ` · ${d.aliado}` : "") + (d.direccion ? ` (${d.direccion})` : "") + (d.horario ? `. Horario: ${d.horario}` : "") +
         `. Tu código de retiro es ${p.retiro}.` + (Number(p.cobrar) > 0 ? ` Almacenaje a pagar: ${bs(p.cobrar)}.` : " El almacenaje ya está pagado.");
       const estado = h("span", { class: "suave" }, p.avisado_en ? "Avisado ✓ " + fecha(p.avisado_en) : "Sin avisar");
       const avisar = h("a", { class: "btn verde chico crece", target: "_blank", rel: "noopener",
@@ -1564,7 +1652,7 @@ async function paginaPunto(enlace, pestana) {
   };
 
   const vistaCuenta = () => [
-    h("p", { class: "suave" }, `Por cada paquete que cobras, das ${bs(d.acuerdo_cobrado)} a Bunny Express. Por cada paquete que llega ya pagado, Bunny Express te da ${bs(d.acuerdo_pagado)}. Los días extra son tuyos.`),
+    h("p", { class: "suave", id: "punto-acuerdo" }, textoAcuerdo(d)),
     ...d.semanas.map((s, i) => h("div", { class: "tarjeta", id: "punto-semana-" + i },
       h("h2", {}, (i === 0 ? "Esta semana" : i === 1 ? "Semana pasada" : "Semana") + " · " + diaCorto(s.desde) + " al " + diaCorto(s.hasta)),
       lineasCuenta(s, d.punto)))];
@@ -1572,11 +1660,72 @@ async function paginaPunto(enlace, pestana) {
   const tabs = [["llegando", `Llegando (${d.llegando.length})`], ["entregar", "Entregar"], ["aqui", `En ${d.punto} (${d.aqui.length})`], ["cuenta", "Mi cuenta"]];
   const vistas = { llegando: vistaLlegando, entregar: vistaEntregar, aqui: vistaAqui, cuenta: vistaCuenta };
   marcoPublico("Bunny Express",
-    h("h1", {}, d.punto),
+    h("h1", {}, d.punto), d.aliado ? h("div", { class: "suave" }, d.aliado + (d.horario ? " · " + d.horario : "")) : null,
+    d.aviso ? h("div", { class: "aviso-caja" }, h("strong", {}, "⚠ Aviso: "), d.aviso) : null,
     h("div", { class: "pestanas-punto" }, tabs.map(([k, t]) => h("button", { class: "btn chico " + (k === pestana ? "" : "sec"), id: "punto-tab-" + k, onclick: () => recargar(k) }, t))),
     ...vistas[pestana]());
   if (pestana === "entregar") document.getElementById("punto-retiro")?.focus();
 }
+
+VISTAS.alianzas = async function (m) {
+  const as = ok(await sb.rpc("alianzas_resumen"));
+  const dato = (n, t, mal) => h("div", {}, h("strong", { style: mal && n ? "color:var(--mal)" : "" }, String(n)), h("span", {}, t));
+  pon(m, h("h1", {}, "Alianzas"),
+    h("p", { class: "suave" }, "Envíos a cada aliado, lo que tiene cada uno y su enlace. Estás en ", h("strong", {}, lugar(E.lugarId).nombre), "."),
+    as.length ? as.map(a => h("div", { class: "tarjeta", id: "ali-" + a.id },
+      h("div", { class: "fila" }, chipLugar(a.id), h("span", { class: "crece suave" }, a.aliado || "")),
+      a.aviso ? h("div", { class: "aviso-caja" }, "⚠ " + a.aviso) : null,
+      h("div", { class: "ali-datos" },
+        dato(a.por_salir, "Por salir"), dato(a.en_camino, "En camino", true), dato(a.en_punto, "En el punto"),
+        dato(a.sin_avisar, "Sin avisar", true), dato(a.viejos, "+7 días", true), dato(a.entregados_hoy, "Entregados hoy")),
+      a.cuenta ? h("div", { class: "fila", id: "ali-cuenta-" + a.id }, h("span", { class: "crece" }, "Esta semana"),
+        h("strong", {}, Number(a.cuenta.neto) > 0 ? `${a.nombre} te paga ${bs(a.cuenta.neto)}` : Number(a.cuenta.neto) < 0 ? `Le das ${bs(-a.cuenta.neto)}` : "A mano")) : null,
+      h("div", { class: "rejilla2" },
+        h("button", { class: "btn", id: "ali-enviar-" + a.id, onclick: () => ir("despacho_nuevo", a.id, "alianzas") }, "Enviar paquetes"),
+        h("button", { class: "btn sec", id: "ali-ver-" + a.id, onclick: () => ir("alianza", a.id) }, "Ver")),
+      lugar(a.id).enlace ? h("button", { class: "btn sec ancho", id: "ali-enlace-" + a.id, onclick: () => hojaEnlacePunto(lugar(a.id)) }, "Enlace de " + a.nombre) : null))
+      : h("p", { class: "suave" }, "No hay aliados. Agrégalos en Más → Configuración → Lugares."));
+};
+
+VISTAS.alianza = async function (m, id) {
+  E.pestana = "alianzas"; resaltar("alianzas");
+  const l = lugar(id);
+  const ds = ok(await sb.from("despachos").select("*").eq("destino_id", id).order("creado_en", { ascending: false }).limit(15));
+  const cuentas = {};
+  if (ds.length) for (const i of ok(await sb.from("despacho_items").select("despacho_id,recibido").in("despacho_id", ds.map(d => d.id)))) {
+    const c = cuentas[i.despacho_id] || (cuentas[i.despacho_id] = { total: 0, ok: 0 }); c.total++; if (i.recibido) c.ok++;
+  }
+  const ps = ok(await sb.from("paquetes").select("id,codigo,creado_en,avisado_punto_en,vendedoras(nombre)")
+    .eq("ubicacion_id", id).eq("estado", "pendiente").order("creado_en").limit(300));
+  let cuenta = null;
+  if (puede("ver_caja")) {
+    const hoy = new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0, 10), lun = lunesDe(hoy);
+    const fin = new Date(lun + "T12:00:00"); fin.setDate(fin.getDate() + 6);
+    cuenta = ok(await sb.rpc("cuenta_punto", { p_lugar: id, p_desde: lun, p_hasta: fin.toISOString().slice(0, 10) }));
+  }
+  pon(m, h("div", { class: "fila" }, h("h1", { class: "crece" }, l.nombre), h("button", { class: "btn sec chico", onclick: () => ir("alianzas") }, "Volver")),
+    h("div", { class: "suave" }, [l.aliado, l.direccion, l.horario].filter(Boolean).join(" · ")),
+    l.aviso ? h("div", { class: "aviso-caja" }, "⚠ " + l.aviso) : null,
+    h("div", { class: "rejilla2" },
+      h("button", { class: "btn", onclick: () => ir("despacho_nuevo", id, "alianzas") }, "Enviar paquetes"),
+      l.enlace ? h("button", { class: "btn sec", onclick: () => hojaEnlacePunto(l) }, "Enlace") : null),
+    cuenta ? h("div", { class: "tarjeta", id: "ali-cuenta" }, h("h2", {}, "Cuenta de esta semana"), lineasCuenta(cuenta, l.nombre),
+      h("p", { class: "suave" }, textoAcuerdo({ ...l, punto: l.nombre })),
+      h("button", { class: "btn sec chico", onclick: () => ir("cuentas") }, "Ver otras semanas")) : null,
+    h("div", { class: "tarjeta" }, h("h2", {}, "Envíos recientes"),
+      ds.length ? h("div", { class: "lista-simple" }, ds.map(d => {
+        const c = cuentas[d.id] || { total: 0, ok: 0 }, falta = c.total - c.ok;
+        return h("div", { class: "fila toca", onclick: () => ir("despacho_ver", d.id, "alianzas") },
+          h("div", { class: "crece" }, h("strong", {}, lugar(d.origen_id).nombre + " → " + l.nombre), h("div", { class: "suave" }, fecha(d.creado_en) + " · llegaron " + c.ok + " de " + c.total)),
+          falta ? h("span", { class: "chip " + (d.estado === "cerrado" ? "estado-anulado" : "estado-en_camino") }, (d.estado === "cerrado" ? "Faltan " : "En camino ") + falta)
+                : h("span", { class: "chip estado-pendiente" }, "Completo"));
+      })) : h("p", { class: "suave" }, "Todavía no hay envíos a " + l.nombre + ".")),
+    h("div", { class: "tarjeta" }, h("h2", {}, `En ${l.nombre} (${ps.length}${ps.length === 300 ? "+" : ""})`),
+      ps.length ? h("div", { class: "lista-simple", id: "ali-paquetes" }, ps.map(p => h("div", { class: "fila" },
+        h("span", { class: "cod" }, p.codigo), h("span", { class: "crece suave" }, (p.vendedoras ? p.vendedoras.nombre : "") + " · " + diasDesde(p.creado_en) + " día(s)"),
+        h("span", { class: "chip " + (p.avisado_punto_en ? "estado-pendiente" : "estado-en_camino") }, p.avisado_punto_en ? "Avisado" : "Sin avisar"))))
+        : h("p", { class: "suave" }, "No tiene paquetes ahora.")));
+};
 
 function hojaEnlacePunto(l) {
   const url = enlacePunto(l);
@@ -1640,6 +1789,10 @@ function paginaConsulta(inicial) {
       h("div", { style: "font-size:18px;font-weight:700" }, p.situacion.texto),
       p.por_cobrar !== null && p.por_cobrar !== undefined ? h("div", { class: Number(p.por_cobrar) > 0 ? "aviso-caja" : "ok-caja" },
         Number(p.por_cobrar) > 0 ? "Almacenaje a pagar al recoger: " + bs(p.por_cobrar) + " (efectivo o QR)" : "Almacenaje pagado ✓") : null,
+      p.recoger && p.situacion.clave !== "entregado" && (p.recoger.direccion || p.recoger.aliado) ? h("div", { class: "tarjeta", style: "background:transparent" },
+        h("strong", {}, "Dónde recoger: " + [p.recoger.nombre, p.recoger.aliado].filter(Boolean).join(" · ")),
+        p.recoger.direccion ? h("div", {}, p.recoger.direccion) : null, p.recoger.horario ? h("div", { class: "suave" }, "Horario: " + p.recoger.horario) : null) : null,
+      p.recoger && p.recoger.aviso ? h("div", { class: "aviso-caja" }, h("strong", {}, "⚠ Aviso: "), p.recoger.aviso) : null,
       p.situacion.clave === "listo" ? h("p", { class: "suave" }, "Presenta este código de retiro al recoger. Si mandas a otra persona, dale el código.") : null,
       p.tienda ? h("div", { class: "suave" }, "Tienda: " + p.tienda) : null,
       p.tiktok ? botonTiktok(p.tiktok, "Ver más productos de " + p.tienda, "consulta-tiktok-tienda") : null))
@@ -1648,7 +1801,7 @@ function paginaConsulta(inicial) {
   boton.addEventListener("click", consultar);
   cod.addEventListener("keydown", e => { if (e.key === "Enter") consultar(); });
   marcoPublico("Bunny Express",
-    h("h1", {}, "¿Dónde está mi paquete?"),
+    h("h1", {}, "¿Dónde está mi paquete?"), avisoGeneral(),
     h("p", { class: "suave" }, "Escribe el código de retiro de 6 números que te dio tu vendedora."),
     h("div", { class: "tarjeta" }, cod, boton), res, piePublico());
   if (inicial) { cod.value = inicial; consultar(); }
