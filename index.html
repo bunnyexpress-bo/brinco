@@ -316,7 +316,7 @@ function piePublico() {
 }
 function baseApp() { return location.origin + location.pathname; }
 function enlaceVendedora(v) { return v && v.enlace ? baseApp() + "?v=" + v.enlace : ""; }
-function enlaceConsulta(retiro) { return baseApp() + "?c=" + retiro; }
+function enlaceConsulta(clave) { return baseApp() + "?c=" + clave; }
 function enlacePunto(l) { return l && l.enlace ? baseApp() + "?p=" + l.enlace : ""; }
 function diaCorto(iso) { const [, m, d] = String(iso).split("-"); return `${d}/${m}`; }
 function lunesDe(fechaIso) { const d = new Date(fechaIso + "T12:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.toISOString().slice(0, 10); }
@@ -1606,13 +1606,15 @@ async function paginaVendedora(enlace) {
   let d;
   try { d = ok(await sb.rpc("portal_vendedora", { p_enlace: enlace })); }
   catch (e) { marcoPublico("Bunny Express", h("div", { class: "error-caja" }, traducir(e.message))); return; }
+  let enlacesClienta = {};
+  try { enlacesClienta = ok(await sb.rpc("enlaces_vendedora", { p_enlace: enlace })) || {}; } catch (e) { enlacesClienta = {}; }
   const filtro = h("input", { type: "text", id: "portal-buscar", placeholder: "Buscar un código", autocomplete: "off", autocapitalize: "characters" });
   const lista = h("div", { class: "pila", id: "portal-lista" });
   const cuenta = k => d.paquetes.filter(p => p.situacion.clave === k).length;
   const tarjeta = p => {
     const saludo = p.cliente_nombre ? `Hola ${p.cliente_nombre}` : "Hola";
     const msgClienta = `${saludo}, tu paquete ${p.codigo} ya está en Bunny Express (${p.destino}). Para recogerlo presenta tu código para recoger: ${p.retiro}.` +
-      (Number(p.por_cobrar) > 0 ? ` Almacenaje a pagar: ${bs(p.por_cobrar)}.` : "") + ` Mira aquí dónde está y en qué piso antes de venir: ${enlaceConsulta(p.retiro)}`;
+      (Number(p.por_cobrar) > 0 ? ` Almacenaje a pagar: ${bs(p.por_cobrar)}.` : "") + ` Mira aquí dónde está y en qué piso antes de venir: ${enlaceConsulta(enlacesClienta[p.codigo] || p.retiro)}`;
     const tel = p.cliente_tel ? telWhatsapp(p.cliente_tel) : "";
     const cel = h("input", { type: "tel", inputMode: "numeric", placeholder: "Celular", value: p.cliente_tel || "", "aria-label": "Celular de la clienta de " + p.codigo });
     const ali = h("input", { type: "text", placeholder: "Alias", value: p.cliente_nombre || "", "aria-label": "Nombre de la clienta de " + p.codigo });
@@ -1943,43 +1945,79 @@ VISTAS.cuentas = async function (m) {
   await pintar();
 };
 
+function tarjetaConsulta(p) {
+  return h("div", { class: "tarjeta" },
+    h("div", { class: "fila" }, h("span", { class: "cod crece" }, p.codigo), chipSituacion(p.situacion)),
+    h("div", { class: "destino-grande", style: "background:" + p.color }, "→ " + p.destino),
+    h("div", { style: "font-size:18px;font-weight:700" }, p.situacion.texto),
+    p.por_cobrar !== null && p.por_cobrar !== undefined ? h("div", { class: Number(p.por_cobrar) > 0 ? "aviso-caja" : "ok-caja" },
+      Number(p.por_cobrar) > 0 ? "Almacenaje a pagar al recoger: " + bs(p.por_cobrar) + " (efectivo o QR)" : "Almacenaje pagado ✓") : null,
+    p.recoger && p.situacion.clave !== "entregado" && (p.recoger.direccion || p.recoger.aliado) ? h("div", { class: "tarjeta", style: "background:transparent" },
+      h("strong", {}, "Dónde recoger: " + [p.recoger.nombre, p.recoger.aliado].filter(Boolean).join(" · ")),
+      p.recoger.direccion ? h("div", {}, p.recoger.direccion) : null, p.recoger.horario ? h("div", { class: "suave" }, "Horario: " + p.recoger.horario) : null) : null,
+    p.recoger && p.recoger.aviso ? h("div", { class: "aviso-caja" }, h("strong", {}, "⚠ Aviso: "), p.recoger.aviso) : null,
+    p.situacion.clave === "listo" ? h("p", { class: "suave" }, "Presenta tu código para recoger. Si mandas a otra persona, dale el código.") : null,
+    p.tienda ? h("div", { class: "suave" }, "Tienda: " + p.tienda) : null,
+    p.tiktok ? botonTiktok(p.tiktok, "Ver más productos de " + p.tienda, "consulta-tiktok-tienda") : null);
+}
+function pintarConsulta(res, d) {
+  if (!d.paquetes.length) {
+    pon(res, h("div", { class: "aviso-caja" }, "No encontramos paquetes con esos datos. Revisa los códigos o pregunta a tu vendedora."));
+    return;
+  }
+  pon(res,
+    d.retiro ? h("div", { class: "ok-caja fila", id: "consulta-retiro", style: "justify-content:space-between" },
+      h("span", {}, "Código para recoger"), h("span", { class: "cod" }, d.retiro)) : null,
+    ...d.paquetes.map(tarjetaConsulta));
+}
 function paginaConsulta(inicial) {
-  const cod = h("input", { type: "text", id: "consulta-codigo", class: "codigo", inputMode: "numeric", maxLength: 6, placeholder: "000000" });
+  const clave = String(inicial || "").trim().toLowerCase();
   const res = h("div", { class: "pila", id: "consulta-resultado" });
+  // Consulta escrita: código del paquete + código para recoger
+  const paq = h("input", { type: "text", id: "consulta-paquete", class: "codigo", autocomplete: "off", autocapitalize: "characters", maxLength: 10, placeholder: "Q123", "aria-label": "Código del paquete" });
+  const cod = h("input", { type: "text", id: "consulta-codigo", class: "codigo", inputMode: "numeric", maxLength: 6, placeholder: "000000", "aria-label": "Código para recoger" });
   const boton = h("button", { class: "btn ancho", id: "consulta-boton" }, "Consultar");
   const consultar = () => intentar(async () => {
-    const c = soloDigitos(cod.value);
+    const p = limpiarCodigo(paq.value), c = soloDigitos(cod.value);
+    if (!/^[A-Z]{1,3}\d{1,6}$/.test(p)) throw new Error("Escribe el código del paquete, por ejemplo Q123.");
     if (c.length !== 6) throw new Error("El código para recoger tiene 6 números.");
-    const ps = ok(await sb.rpc("consultar_retiro", { p_codigo: c }));
-    pon(res, ...(ps.length ? ps.map(p => h("div", { class: "tarjeta" },
-      h("div", { class: "fila" }, h("span", { class: "cod crece" }, p.codigo), chipSituacion(p.situacion)),
-      h("div", { class: "destino-grande", style: "background:" + p.color }, "→ " + p.destino),
-      h("div", { style: "font-size:18px;font-weight:700" }, p.situacion.texto),
-      p.por_cobrar !== null && p.por_cobrar !== undefined ? h("div", { class: Number(p.por_cobrar) > 0 ? "aviso-caja" : "ok-caja" },
-        Number(p.por_cobrar) > 0 ? "Almacenaje a pagar al recoger: " + bs(p.por_cobrar) + " (efectivo o QR)" : "Almacenaje pagado ✓") : null,
-      p.recoger && p.situacion.clave !== "entregado" && (p.recoger.direccion || p.recoger.aliado) ? h("div", { class: "tarjeta", style: "background:transparent" },
-        h("strong", {}, "Dónde recoger: " + [p.recoger.nombre, p.recoger.aliado].filter(Boolean).join(" · ")),
-        p.recoger.direccion ? h("div", {}, p.recoger.direccion) : null, p.recoger.horario ? h("div", { class: "suave" }, "Horario: " + p.recoger.horario) : null) : null,
-      p.recoger && p.recoger.aviso ? h("div", { class: "aviso-caja" }, h("strong", {}, "⚠ Aviso: "), p.recoger.aviso) : null,
-      p.situacion.clave === "listo" ? h("p", { class: "suave" }, "Presenta este código para recoger al recoger. Si mandas a otra persona, dale el código.") : null,
-      p.tienda ? h("div", { class: "suave" }, "Tienda: " + p.tienda) : null,
-      p.tiktok ? botonTiktok(p.tiktok, "Ver más productos de " + p.tienda, "consulta-tiktok-tienda") : null))
-      : [h("div", { class: "aviso-caja" }, "No encontramos paquetes con ese código. Revisa el número o pregunta a tu vendedora.")]));
+    pintarConsulta(res, ok(await sb.rpc("consultar_paquete", { p_codigo: p, p_retiro: c })));
   }, boton);
   boton.addEventListener("click", consultar);
   cod.addEventListener("keydown", e => { if (e.key === "Enter") consultar(); });
+  const formulario = h("div", { class: "tarjeta", id: "consulta-formulario" },
+    h("p", { class: "suave" }, "Escribe el código del paquete y tu código para recoger."),
+    h("label", { class: "campo" }, "Código del paquete", paq),
+    h("label", { class: "campo" }, "Código para recoger (6 números)", cod), boton);
+
+  // Enlace nuevo (código largo al azar) o enlace viejo (6 números, 30 días)
+  const esNuevo = /^[0-9a-f]{16}$/.test(clave), esViejo = /^\d{6}$/.test(clave);
+  if (esNuevo || esViejo) {
+    marcoPublico("Bunny Express", h("h1", {}, "¿Dónde está mi paquete?"), avisoGeneral(), res, piePublico());
+    pon(res, h("p", { class: "suave" }, "Buscando tu paquete…"));
+    (async () => {
+      try {
+        const d = esNuevo ? ok(await sb.rpc("consultar_enlace", { p_enlace: clave }))
+                          : { retiro: null, paquetes: ok(await sb.rpc("consultar_retiro", { p_codigo: clave })) };
+        pintarConsulta(res, d);
+      } catch (e) {
+        pon(res, h("div", { class: "error-caja" }, traducir(e.message)), formulario);
+      }
+    })();
+    return;
+  }
   marcoPublico("Bunny Express",
     h("h1", {}, "¿Dónde está mi paquete?"), avisoGeneral(),
-    h("p", { class: "suave" }, "Escribe el código para recoger de 6 números que te dio tu vendedora."),
-    h("div", { class: "tarjeta" }, cod, boton), res, piePublico());
-  if (inicial) { cod.value = inicial; consultar(); }
+    h("p", { class: "suave" }, "Abre el enlace que te mandó tu vendedora, o busca tu paquete aquí."),
+    formulario, res, piePublico());
 }
 
 const PARAMS = new URLSearchParams(location.search);
 if (PARAMS.get("v")) paginaVendedora(PARAMS.get("v"));
 else if (PARAMS.get("p")) paginaPunto(PARAMS.get("p"));
-else if (PARAMS.has("c")) paginaConsulta(soloDigitos(PARAMS.get("c")));
+else if (PARAMS.has("c")) paginaConsulta(PARAMS.get("c"));
 else iniciar();
 </script>
 </body>
 </html>
+
