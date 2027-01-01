@@ -548,7 +548,7 @@ async function compartirQrPago(codigo) {
   } catch (e) { if (e && e.name === "AbortError") return; }
   await copiar(texto, "Texto copiado. Descarga la imagen y mándala por WhatsApp.");
 }
-function pedirComprobante(codigo) {
+function pedirComprobante(codigo, detalle) {
   return new Promise(resolver => {
     let archivo = null, listo = false;
     const vista = h("div", { id: "comprobante-vista" });
@@ -566,11 +566,20 @@ function pedirComprobante(codigo) {
     };
     aceptar.addEventListener("click", () => { listo = true; cerrar(); resolver(archivo); });
     const cerrar = hoja("Comprobante del pago QR · " + verCodigo(codigo), h("div", { class: "pila" },
-      h("p", {}, "Adjunta el comprobante del Bs 1. Revisa que el monto sea correcto y que diga el código del paquete en la glosa."),
+      h("p", {}, detalle || "Adjunta el comprobante del pago por QR. Revisa que el monto sea correcto y, si lo pusieron, el código del paquete en la glosa."),
       elegir(false, "🖼️ Elegir de la galería (captura de WhatsApp)", "comprobante-galeria"),
       elegir(true, "📷 Sacar foto", "comprobante-foto"),
       vista, aceptar), () => { if (!listo) resolver(null); });
   });
+}
+// Todo cobro por QR lleva comprobante (archivo 19): se sube y se deja listo para el cobro
+async function comprobanteQR(ids, codigo, detalle) {
+  const a = await pedirComprobante(codigo, detalle);
+  if (!a) throw new Error("Sin comprobante no se guarda el pago por QR.");
+  const blob = await comprimirFoto(a), ruta = `comprobantes/${ids[0]}/${Date.now()}.jpg`;
+  ok(await sb.storage.from("fotos").upload(ruta, blob, { contentType: "image/jpeg" }));
+  ok(await sb.rpc("preparar_comprobante", { p_ids: ids, p_ruta: ruta }));
+  return ruta;
 }
 function hojaQrPago(codigo) {
   if (!E.ajustes.qr_pago_cambio) return toast("Todavía no hay QR de pago. Súbelo en Más → Configuración.", "mal");
@@ -1037,11 +1046,17 @@ async function vistaLote(m) {
       const dst = destinoActual(), delAliado = almacenajeDelAliado(dst), tras = Number((lugar(dst) || {}).traslado || 0);
       let nota = "", cobrado = false;
       if (!delAliado && pago.valor() !== "pendiente") {
-        try { ok(await sb.rpc("cobrar", { p_ids: [p.id], p_metodo: pago.valor(), p_quien: "vendedora" })); cobrado = true; }
+        try {
+          if (pago.valor() === "qr") await comprobanteQR([p.id], p.codigo, "Adjunta el comprobante del almacenaje que pagó la vendedora por QR.");
+          ok(await sb.rpc("cobrar", { p_ids: [p.id], p_metodo: pago.valor(), p_quien: "vendedora" })); cobrado = true;
+        }
         catch (e) { toast(p.codigo + " guardado, pero el pago no se registró: " + traducir(e.message) + ". Cóbralo al abrir el paquete.", "mal"); ir("recibir"); return; }
         nota = " · pagado " + (pago.valor() === "qr" ? "QR" : "efectivo");
       } else if (tras > 0) {
-        try { ok(await sb.rpc("cobrar_traslado", { p_ids: [p.id], p_metodo: trasMetodo.valor() })); cobrado = true; }
+        try {
+          if (trasMetodo.valor() === "qr") await comprobanteQR([p.id], p.codigo, "Adjunta el comprobante del traslado pagado por QR.");
+          ok(await sb.rpc("cobrar_traslado", { p_ids: [p.id], p_metodo: trasMetodo.valor() })); cobrado = true;
+        }
         catch (e) { toast(p.codigo + " guardado, pero el traslado no se registró: " + traducir(e.message) + ". Cóbralo al abrir el paquete.", "mal"); ir("recibir"); return; }
         nota = ` · traslado ${bs(tras)} ${trasMetodo.valor() === "qr" ? "QR" : "efectivo"}` + (delAliado ? " · almacenaje lo cobra el aliado" : " · almacenaje por cobrar");
       } else nota = delAliado ? " · almacenaje lo cobra el aliado" : " · por cobrar";
@@ -1247,7 +1262,7 @@ async function vistaPaquete(id) {
         const cobrar = cambioEtiqueta > 0 && v.por_que === "pago";
         const args = { p_id: p.id, p_codigo: v.codigo, p_cobrar: cobrar, p_metodo: cobrar ? (v.metodo || "efectivo") : null };
         if (cobrar && args.p_metodo === "qr") {
-          const a = await pedirComprobante(p.codigo);
+          const a = await pedirComprobante(p.codigo, `Adjunta el comprobante del ${bs(cambioEtiqueta)} del cambio de destino. Revisa el monto y que diga el código del paquete en la glosa.`);
           if (!a) return toast("Sin comprobante no se hace el cambio.", "mal");
           const blob = await comprimirFoto(a), ruta = `comprobantes/${p.id}/${Date.now()}.jpg`;
           ok(await sb.storage.from("fotos").upload(ruta, blob, { contentType: "image/jpeg" }));
@@ -1272,6 +1287,7 @@ async function vistaPaquete(id) {
         ...[["efectivo", "efectivo"], ["qr", "QR"]].map(([m, t]) => {
           const b = h("button", { class: "btn sec ancho", id: "cobrar-" + m }, `Cobrar ${t} ${bs(p.cobro.falta)}`);
           b.addEventListener("click", () => intentar(async () => {
+            if (m === "qr") await comprobanteQR([p.id], p.codigo);
             const r = ok(await sb.rpc("cobrar", { p_ids: [p.id], p_metodo: m, p_quien: "vendedora" }));
             toast(`Cobrado ${bs(r.cobrado)} (${t})`, "bien"); recargar();
           }, b));
@@ -1282,6 +1298,7 @@ async function vistaPaquete(id) {
           const falta = Number(p.cobro.cargos) - Number(p.cobro.pagado);
           const b = h("button", { class: "btn sec ancho", id: "traslado-" + m }, `Cobrar traslado ${t} ${bs(falta)}`);
           b.addEventListener("click", () => intentar(async () => {
+            if (m === "qr") await comprobanteQR([p.id], p.codigo, "Adjunta el comprobante del traslado pagado por QR.");
             const r = ok(await sb.rpc("cobrar_traslado", { p_ids: [p.id], p_metodo: m }));
             toast(`Traslado cobrado ${bs(r)} (${t})`, "bien"); recargar();
           }, b));
@@ -1308,7 +1325,9 @@ async function vistaPaquete(id) {
         const v = await formulario("Devolver " + p.codigo, [{ clave: "motivo", etiqueta: "Motivo de la devolución", obligatorio: true },
           ...(falta > 0 ? [{ clave: "metodo", etiqueta: `La vendedora paga ${bs(falta)} de almacenaje`, tipo: "select", opciones: [["efectivo", "Efectivo"], ["qr", "QR"]], defecto: "efectivo" }] : [])],
           null, "Devolver");
-        if (!v) return; ok(await sb.rpc("devolver_paquetes", { p_ids: [p.id], p_motivo: v.motivo, p_metodo: v.metodo || null })); toast("Devuelto a la vendedora", "bien"); recargar();
+        if (!v) return;
+        if (v.metodo === "qr" && falta > 0) await comprobanteQR([p.id], p.codigo, "Adjunta el comprobante del almacenaje que pagó la vendedora por QR.");
+        ok(await sb.rpc("devolver_paquetes", { p_ids: [p.id], p_motivo: v.motivo, p_metodo: v.metodo || null })); toast("Devuelto a la vendedora", "bien"); recargar();
       }) : null);
     if (puede("anular")) cuerpo.append(accion("Anular (registro por error)", "rojo", async () => {
       const v = await formulario("Anular " + p.codigo, [{ clave: "motivo", etiqueta: "Motivo de la anulación", obligatorio: true }], null, "Anular");
@@ -1387,6 +1406,7 @@ async function vistaEntregar(paquetes, codigoPrevio) {
     } catch (e) { pon(cajaCobro, h("div", { class: "error-caja" }, traducir(e.message))); }
   })();
   const err = h("div", { class: "error-caja", id: "ent-error", hidden: true });
+  let rutaQR = null;
   const boton = h("button", { class: "btn verde ancho", id: "ent-confirmar" }, `Entregar ${paquetes.length} paquete(s)`);
   boton.addEventListener("click", async () => {
     err.hidden = true;
@@ -1400,6 +1420,7 @@ async function vistaEntregar(paquetes, codigoPrevio) {
     if (F.vacia()) return falla("Falta la firma.");
     boton.disabled = true;
     try {
+      if (falta > 0 && metodo.valor() === "qr" && !rutaQR) rutaQR = await comprobanteQR(paquetes.map(p => p.id), paquetes[0].codigo, `Adjunta el comprobante de los ${bs(falta)} que pagó por QR quien recoge.`);
       const ruta = `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}.png`;
       ok(await sb.storage.from("firmas").upload(ruta, await F.blob(), { contentType: "image/png" }));
       const r = ok(await sb.rpc("entregar_paquetes", {
@@ -1616,9 +1637,10 @@ VISTAS.caja = async function (m) {
   const pintar = () => intentar(async () => {
     const cs = ok(await sb.from("cobros_detalle").select("*").eq("dia", dia.value).neq("metodo", "punto").eq("practica", esPractica()).order("creado_en", { ascending: false }).limit(2000));
     const suma = f => cs.filter(f).reduce((a, c) => a + Number(c.monto), 0);
-    const idsQR = cs.filter(c => /^Cambio/.test(c.motivo || "") && c.metodo === "qr").map(c => c.id);
+    const idsQR = cs.filter(c => c.metodo === "qr").map(c => c.id);
     const comprobantes = new Map();
-    if (idsQR.length) { const r = await sb.from("cobros").select("id,comprobante").in("id", idsQR); for (const x of r.data || []) if (x.comprobante) comprobantes.set(x.id, x.comprobante); }
+    for (let i = 0; i < idsQR.length; i += 200) { const r = await sb.from("cobros").select("id,comprobante").in("id", idsQR.slice(i, i + 200)); for (const x of r.data || []) if (x.comprobante) comprobantes.set(x.id, x.comprobante); }
+    const todosQR = cs.filter(c => c.metodo === "qr"), sinComp = todosQR.filter(c => !comprobantes.get(c.id)).length;
     const ef = suma(c => c.metodo === "efectivo"), qr = suma(c => c.metodo === "qr"), de = suma(c => c.metodo === "descuento");
     const porTrab = new Map();
     for (const c of cs) if (c.metodo !== "descuento") { const t = porTrab.get(c.cobro_por) || { ef: 0, qr: 0 }; t[c.metodo === "qr" ? "qr" : "ef"] += Number(c.monto); porTrab.set(c.cobro_por, t); }
@@ -1637,17 +1659,18 @@ VISTAS.caja = async function (m) {
         const por = new Map();
         for (const c of cam) { const t = por.get(c.cobro_por) || { n: 0, ef: 0, qr: 0 }; t.n++; t[c.metodo === "qr" ? "qr" : "ef"] += Number(c.monto); por.set(c.cobro_por, t); }
         const tot = [...por.values()].reduce((a, t) => ({ n: a.n + t.n, ef: a.ef + t.ef, qr: a.qr + t.qr }), { n: 0, ef: 0, qr: 0 });
-        const pagosQR = cam.filter(c => c.metodo === "qr");
         return h("div", { class: "tarjeta", id: "caja-cambios" }, h("h2", {}, `Cambios de destino: ${tot.n} · ${bs(tot.ef + tot.qr)}`),
           h("p", { class: "suave" }, "Efectivo " + bs(tot.ef) + " · QR " + bs(tot.qr)),
           h("div", { class: "lista-simple" }, [...por.entries()].map(([n, t]) => h("div", { class: "fila" }, h("strong", { class: "crece" }, n || "?"),
-            h("span", {}, `${t.n} cambio(s) · Efectivo ${bs(t.ef)} · QR ${bs(t.qr)}`)))),
-          pagosQR.length ? h("h2", { style: "margin-top:10px" }, "Pagos por QR para cuadrar con el banco") : null,
-          pagosQR.length ? h("div", { class: "lista-simple", id: "caja-cambios-qr" }, pagosQR.map(c => h("div", { class: "fila" },
-            h("div", { class: "crece" }, h("strong", {}, verCodigo(c.codigo)), " · " + bs(c.monto), h("div", { class: "suave" }, hora(c.creado_en) + " · " + (c.cobro_por || "?"))),
-            comprobantes.get(c.id) ? h("a", { class: "btn sec chico", href: urlFoto(comprobantes.get(c.id)), target: "_blank", rel: "noopener" }, "Ver comprobante")
-              : h("span", { class: "suave" }, "sin comprobante")))) : null);
+            h("span", {}, `${t.n} cambio(s) · Efectivo ${bs(t.ef)} · QR ${bs(t.qr)}`)))));
       })(),
+      todosQR.length ? h("div", { class: "tarjeta", id: "caja-qr-lista" }, h("h2", {}, `Pagos por QR para cuadrar con el banco: ${todosQR.length} · ${bs(qr)}`),
+        sinComp ? h("p", { class: "aviso-caja" }, `${sinComp} sin comprobante (de antes de este cambio, o revisar).`) : null,
+        h("div", { class: "lista-simple" }, todosQR.map(c => h("div", { class: "fila" },
+          h("div", { class: "crece" }, h("strong", {}, verCodigo(c.codigo)), " · " + bs(c.monto) + (c.motivo ? " · " + c.motivo : ""),
+            h("div", { class: "suave" }, hora(c.creado_en) + " · " + (c.cobro_por || "?"))),
+          comprobantes.get(c.id) ? h("a", { class: "btn sec chico", href: urlFoto(comprobantes.get(c.id)), target: "_blank", rel: "noopener" }, "Ver comprobante")
+            : h("span", { class: "chip" }, "sin comprobante"))))) : null,
       h("div", { class: "tarjeta" }, h("h2", {}, "Cobros del día"),
         cs.length ? h("div", { class: "lista-simple" }, cs.map(c => h("div", { class: "fila" },
           h("div", { class: "crece" }, h("strong", {}, c.codigo), " · " + c.vendedora,
