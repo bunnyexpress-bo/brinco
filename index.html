@@ -525,7 +525,63 @@ function lineaCosto(costo, porCobrar) {
   return h("div", { class: (falta > 0 ? "aviso-caja" : "ok-caja") + " costo-recoger" },
     h("div", { style: "font-weight:700" }, falta > 0 ? "A pagar al recoger: " + bs(falta) + " (efectivo o QR)" : "No pagas nada al recoger ✓"),
     partes.length ? h("div", { style: "font-size:14px" }, partes.join(" · ")) : null,
-    cambios.length && !(Number(costo.cambio) > 0) ? h("div", { style: "font-size:14px" }, "Cambio de destino: sin costo") : null);
+    Number(costo.cambio_pagado) > 0 ? h("div", { style: "font-size:14px" }, "Cambio de destino: " + bs(costo.cambio_pagado) + " pagado ✓")
+      : cambios.length && !(Number(costo.cambio) > 0) ? h("div", { style: "font-size:14px" }, "Cambio de destino: sin costo") : null);
+}
+// "¿Cambiar destino?" con botón de WhatsApp (enlaces de vendedora y compradora)
+function lineaCambiarWhatsapp(codigo, whatsapp, precio) {
+  const tel = telWhatsapp(whatsapp || "");
+  if (!tel) return null;
+  const texto = `Hola Bunny Express, quiero cambiar el destino del paquete ${verCodigo(codigo)}.`;
+  return h("div", { class: "fila cambiar-whatsapp", style: "align-items:center" },
+    h("span", { class: "crece suave" }, `¿Cambiar destino? ${bs(precio)}, pagado antes.`),
+    h("a", { class: "btn sec chico", href: `https://wa.me/${tel}?text=` + encodeURIComponent(texto), target: "_blank", rel: "noopener" }, "Pedir por WhatsApp"));
+}
+// QR de pago de Bs 1 que se sube en Configuración
+async function compartirQrPago(codigo) {
+  const url = urlFoto(E.ajustes.qr_pago_cambio);
+  const texto = `Para cambiar el destino del paquete ${verCodigo(codigo)}, paga ${bs(Number(E.ajustes.tarifa_cambio_etiqueta ?? 1))} con este QR. En la glosa del pago pon el código ${verCodigo(codigo)} y mándanos la captura del comprobante.`;
+  try {
+    const blob = await (await fetch(url)).blob();
+    const archivo = new File([blob], "qr-pago-bunny.png", { type: blob.type || "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [archivo] })) { await navigator.share({ files: [archivo], text: texto }); return; }
+  } catch (e) { if (e && e.name === "AbortError") return; }
+  await copiar(texto, "Texto copiado. Descarga la imagen y mándala por WhatsApp.");
+}
+function pedirComprobante(codigo) {
+  return new Promise(resolver => {
+    let archivo = null, listo = false;
+    const vista = h("div", { id: "comprobante-vista" });
+    const aceptar = h("button", { class: "btn ancho", id: "comprobante-aceptar", disabled: true }, "Aplicar el cambio");
+    const elegir = (capturar, texto, id) => {
+      const entrada = h("input", { type: "file", accept: "image/*", hidden: true, capture: capturar ? "environment" : null });
+      const b = h("button", { class: "btn sec ancho", type: "button", id }, texto);
+      b.addEventListener("click", () => { entrada.value = ""; entrada.click(); });
+      entrada.addEventListener("change", () => {
+        const a = entrada.files[0]; if (!a) return;
+        archivo = a; aceptar.disabled = false;
+        pon(vista, h("img", { src: URL.createObjectURL(a), alt: "Comprobante", class: "foto-grande" }));
+      });
+      return h("div", {}, b, entrada);
+    };
+    aceptar.addEventListener("click", () => { listo = true; cerrar(); resolver(archivo); });
+    const cerrar = hoja("Comprobante del pago QR · " + verCodigo(codigo), h("div", { class: "pila" },
+      h("p", {}, "Adjunta el comprobante del Bs 1. Revisa que el monto sea correcto y que diga el código del paquete en la glosa."),
+      elegir(false, "🖼️ Elegir de la galería (captura de WhatsApp)", "comprobante-galeria"),
+      elegir(true, "📷 Sacar foto", "comprobante-foto"),
+      vista, aceptar), () => { if (!listo) resolver(null); });
+  });
+}
+function hojaQrPago(codigo) {
+  if (!E.ajustes.qr_pago_cambio) return toast("Todavía no hay QR de pago. Súbelo en Más → Configuración.", "mal");
+  const url = urlFoto(E.ajustes.qr_pago_cambio);
+  const compartir = h("button", { class: "btn verde ancho", id: "qr-pago-compartir" }, "Compartir por WhatsApp");
+  compartir.addEventListener("click", () => intentar(() => compartirQrPago(codigo), compartir));
+  hoja("QR de pago · " + verCodigo(codigo), h("div", { class: "pila" },
+    h("img", { src: url, alt: "QR de pago", class: "foto-grande", id: "qr-pago-imagen" }),
+    compartir,
+    h("a", { class: "btn sec ancho", href: url, download: "qr-pago-bunny.png", target: "_blank", rel: "noopener" }, "Descargar imagen"),
+    h("p", { class: "suave" }, "Cuando llegue la captura del comprobante, guárdala en el celular y cambia el destino eligiendo “pagó” y “QR”: BRINCO te pide adjuntarla.")));
 }
 function textoCosto(costo, porCobrar) {
   const falta = costo ? Number(costo.falta) : Number(porCobrar);
@@ -1048,7 +1104,7 @@ function textoAviso(L) {
   return `Hola ${L.vendedora.nombre}, Bunny Express recibió ${total} paquete(s): ` +
     res.map(([d, n]) => `${lugar(d).nombre} ${n}`).join(" · ") +
     `.\n\nMira cada paquete, su código para recoger y dónde está, aquí:\n${enlaceVendedora(L.vendedora)}` +
-    `\n\nDesde ese enlace puedes mandar a cada clienta su código para recoger, una tras otra, y cambiar el destino si hace falta. No necesitas esperar en el mostrador.` +
+    `\n\nDesde ese enlace puedes mandar a cada clienta su código para recoger, una tras otra. No necesitas esperar en el mostrador.` +
     `\n\nSin código no se entrega.`;
 }
 function cajaCobroLote(L) {
@@ -1182,18 +1238,26 @@ async function vistaPaquete(id) {
           { clave: "destino_id", etiqueta: "Destino (solo si la letra no tiene uno)", tipo: "select",
             opciones: [["", "Según la letra"], ...E.lugares.filter(l => l.activo && l.tipo !== "local").map(l => [l.id, l.nombre])] },
           ...(cambioEtiqueta > 0 ? [
-          { clave: "por_que", etiqueta: "¿Por qué cambia?", tipo: "select", defecto: "vendedora",
-            opciones: [["vendedora", `Lo pidió la vendedora o la clienta: ${bs(cambioEtiqueta)}`], ["bunny", "Error nuestro: gratis"]] },
-          { clave: "metodo", etiqueta: `Si se cobra, ¿cómo paga los ${bs(cambioEtiqueta)}?`, tipo: "select",
-            opciones: [["", "Por cobrar (se suma al paquete)"], ["efectivo", "Pagado efectivo"], ["qr", "Pagado QR"]], defecto: "" }] : [])],
+          { clave: "por_que", etiqueta: "¿Por qué cambia?", tipo: "select", defecto: "pago",
+            opciones: [["pago", `Lo pidieron y pagó ${bs(cambioEtiqueta)}`], ["bunny", "Error nuestro: gratis"]] },
+          { clave: "metodo", etiqueta: `¿Cómo pagó los ${bs(cambioEtiqueta)}? (se paga antes del cambio)`, tipo: "select",
+            opciones: [["efectivo", "Efectivo"], ["qr", "QR"]], defecto: "efectivo" }] : [])],
           esCodigoQR(p.codigo) ? { codigo: verCodigo(p.codigo) } : null, "Cambiar destino");
         if (!v) return;
-        const cobrar = v.por_que === "vendedora";
-        const args = { p_id: p.id, p_codigo: v.codigo, p_cobrar: cobrar, p_metodo: cobrar && v.metodo ? v.metodo : null };
+        const cobrar = cambioEtiqueta > 0 && v.por_que === "pago";
+        const args = { p_id: p.id, p_codigo: v.codigo, p_cobrar: cobrar, p_metodo: cobrar ? (v.metodo || "efectivo") : null };
+        if (cobrar && args.p_metodo === "qr") {
+          const a = await pedirComprobante(p.codigo);
+          if (!a) return toast("Sin comprobante no se hace el cambio.", "mal");
+          const blob = await comprimirFoto(a), ruta = `comprobantes/${p.id}/${Date.now()}.jpg`;
+          ok(await sb.storage.from("fotos").upload(ruta, blob, { contentType: "image/jpeg" }));
+          args.p_comprobante = ruta;
+        }
         if (v.destino_id) args.p_destino = Number(v.destino_id);
         const nuevo = ok(await sb.rpc("cambiar_destino", args));
-        toast(`${verCodigo(p.codigo)} ahora es ${verCodigo(nuevo)}`, "bien"); recargar();
+        toast(`${verCodigo(p.codigo)} ahora es ${verCodigo(nuevo)}` + (cobrar ? ` · cobrado ${bs(cambioEtiqueta)} ${v.metodo === "qr" ? "QR" : "efectivo"}` : " · sin costo"), "bien"); recargar();
       }) : null,
+      lugar(p.ubicacion_id).tipo === "local" && E.ajustes.qr_pago_cambio ? accion("QR de pago para cambiar destino", "sec", async () => hojaQrPago(p.codigo)) : null,
       accion("Notas", "sec", async () => {
         const v = await formulario("Notas de " + p.codigo, [
           { clave: "cliente_nombre", etiqueta: "Nombre de la clienta (opcional)" },
@@ -1552,6 +1616,9 @@ VISTAS.caja = async function (m) {
   const pintar = () => intentar(async () => {
     const cs = ok(await sb.from("cobros_detalle").select("*").eq("dia", dia.value).neq("metodo", "punto").eq("practica", esPractica()).order("creado_en", { ascending: false }).limit(2000));
     const suma = f => cs.filter(f).reduce((a, c) => a + Number(c.monto), 0);
+    const idsQR = cs.filter(c => /^Cambio/.test(c.motivo || "") && c.metodo === "qr").map(c => c.id);
+    const comprobantes = new Map();
+    if (idsQR.length) { const r = await sb.from("cobros").select("id,comprobante").in("id", idsQR); for (const x of r.data || []) if (x.comprobante) comprobantes.set(x.id, x.comprobante); }
     const ef = suma(c => c.metodo === "efectivo"), qr = suma(c => c.metodo === "qr"), de = suma(c => c.metodo === "descuento");
     const porTrab = new Map();
     for (const c of cs) if (c.metodo !== "descuento") { const t = porTrab.get(c.cobro_por) || { ef: 0, qr: 0 }; t[c.metodo === "qr" ? "qr" : "ef"] += Number(c.monto); porTrab.set(c.cobro_por, t); }
@@ -1564,6 +1631,23 @@ VISTAS.caja = async function (m) {
       porTrab.size > 1 || puede("ver_caja") ? h("div", { class: "tarjeta" }, h("h2", {}, "Por trabajador"),
         h("div", { class: "lista-simple" }, [...porTrab.entries()].map(([n, t]) => h("div", { class: "fila" }, h("strong", { class: "crece" }, n || "?"),
           h("span", {}, "Efectivo " + bs(t.ef) + " · QR " + bs(t.qr)))))) : null,
+      (() => {
+        const cam = cs.filter(c => /^Cambio/.test(c.motivo || "") && c.metodo !== "descuento");
+        if (!cam.length) return null;
+        const por = new Map();
+        for (const c of cam) { const t = por.get(c.cobro_por) || { n: 0, ef: 0, qr: 0 }; t.n++; t[c.metodo === "qr" ? "qr" : "ef"] += Number(c.monto); por.set(c.cobro_por, t); }
+        const tot = [...por.values()].reduce((a, t) => ({ n: a.n + t.n, ef: a.ef + t.ef, qr: a.qr + t.qr }), { n: 0, ef: 0, qr: 0 });
+        const pagosQR = cam.filter(c => c.metodo === "qr");
+        return h("div", { class: "tarjeta", id: "caja-cambios" }, h("h2", {}, `Cambios de destino: ${tot.n} · ${bs(tot.ef + tot.qr)}`),
+          h("p", { class: "suave" }, "Efectivo " + bs(tot.ef) + " · QR " + bs(tot.qr)),
+          h("div", { class: "lista-simple" }, [...por.entries()].map(([n, t]) => h("div", { class: "fila" }, h("strong", { class: "crece" }, n || "?"),
+            h("span", {}, `${t.n} cambio(s) · Efectivo ${bs(t.ef)} · QR ${bs(t.qr)}`)))),
+          pagosQR.length ? h("h2", { style: "margin-top:10px" }, "Pagos por QR para cuadrar con el banco") : null,
+          pagosQR.length ? h("div", { class: "lista-simple", id: "caja-cambios-qr" }, pagosQR.map(c => h("div", { class: "fila" },
+            h("div", { class: "crece" }, h("strong", {}, verCodigo(c.codigo)), " · " + bs(c.monto), h("div", { class: "suave" }, hora(c.creado_en) + " · " + (c.cobro_por || "?"))),
+            comprobantes.get(c.id) ? h("a", { class: "btn sec chico", href: urlFoto(comprobantes.get(c.id)), target: "_blank", rel: "noopener" }, "Ver comprobante")
+              : h("span", { class: "suave" }, "sin comprobante")))) : null);
+      })(),
       h("div", { class: "tarjeta" }, h("h2", {}, "Cobros del día"),
         cs.length ? h("div", { class: "lista-simple" }, cs.map(c => h("div", { class: "fila" },
           h("div", { class: "crece" }, h("strong", {}, c.codigo), " · " + c.vendedora,
@@ -1845,6 +1929,26 @@ VISTAS.config = async function (m) {
     }
     toast("Redes guardadas", "bien"); ir("config");
   });
+  const guardarAjuste = async (k, x) => {
+    const r = await sb.from("ajustes").update({ valor: x }).eq("clave", k).select();
+    if (r.error) throw new Error(traducir(r.error.message));
+    if (!r.data.length) ok(await sb.from("ajustes").insert({ clave: k, valor: x }));
+  };
+  const editarWhatsappCambios = () => intentar(async () => {
+    const v = await formulario("WhatsApp para cambiar destino", [{ clave: "whatsapp_cambios", etiqueta: "Número de WhatsApp", tipo: "tel",
+      ayuda: "Sale en los enlaces de la vendedora y de la compradora, en el botón “Pedir por WhatsApp”." }], E.ajustes, "Guardar");
+    if (!v) return;
+    const t = soloDigitos(v.whatsapp_cambios);
+    if (t && !/^\d{8}$/.test(t)) throw new Error("El número debe tener 8 dígitos, por ejemplo 60555840.");
+    await guardarAjuste("whatsapp_cambios", t); toast("Número guardado", "bien"); await cargarBase(); ir("config");
+  });
+  const subirQrPago = botonFotoNueva(E.ajustes.qr_pago_cambio ? "Cambiar imagen del QR" : "Subir imagen del QR", "cfg-qr-pago", async a => {
+    if (!/^image\/(png|jpeg|webp)$/.test(a.type)) throw new Error("Sube una imagen PNG o JPG del QR.");
+    if (a.size > 5 * 1024 * 1024) throw new Error("La imagen pesa más de 5 MB.");
+    const ruta = `config/qr_pago_${Date.now()}.${a.type === "image/png" ? "png" : a.type === "image/webp" ? "webp" : "jpg"}`;
+    ok(await sb.storage.from("fotos").upload(ruta, a, { contentType: a.type }));
+    await guardarAjuste("qr_pago_cambio", ruta); toast("QR de pago guardado", "bien"); await cargarBase(); ir("config");
+  });
   const editarAviso = () => intentar(async () => {
     const v = await formulario("Aviso para las compradoras", [{ clave: "aviso_general", etiqueta: "Aviso (ej. Por bloqueos, hoy atendemos de 10:00 a 15:00). Vacío = sin aviso", tipo: "area" }], E.ajustes, "Guardar");
     if (!v) return;
@@ -1890,6 +1994,14 @@ VISTAS.config = async function (m) {
     h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Aviso para las compradoras"), h("button", { class: "btn chico", id: "cfg-aviso", onclick: editarAviso }, "Cambiar")),
       h("p", { class: "suave" }, "Por ejemplo por bloqueos. Sale arriba en la consulta de la compradora."),
       E.ajustes.aviso_general ? h("div", { class: "aviso-caja", id: "cfg-aviso-texto" }, E.ajustes.aviso_general) : h("p", { class: "suave" }, "Sin aviso.")),
+    h("div", { class: "tarjeta", id: "cfg-cambios" }, h("h2", {}, "Cambios de destino"),
+      h("p", { class: "suave" }, `Cuestan ${bs(Number(E.ajustes.tarifa_cambio_etiqueta ?? 1))} y se pagan antes del cambio (el precio se cambia en Precios).`),
+      h("div", { class: "fila" }, h("span", { class: "crece" }, "WhatsApp para pedirlos: ", h("strong", {}, E.ajustes.whatsapp_cambios || "—")),
+        h("button", { class: "btn chico", id: "cfg-whatsapp-cambios", onclick: editarWhatsappCambios }, "Cambiar")),
+      h("div", { class: "campo" }, "QR de pago del banco",
+        E.ajustes.qr_pago_cambio ? h("img", { src: urlFoto(E.ajustes.qr_pago_cambio), alt: "QR de pago", style: "max-width:220px;border-radius:8px" }) : h("p", { class: "suave" }, "Todavía no subiste el QR."),
+        subirQrPago),
+      h("p", { class: "suave" }, "Saca el QR de cobro desde la app de tu banco, guárdalo como imagen y súbelo aquí. El trabajador lo comparte por WhatsApp desde la ficha del paquete.")),
     h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Redes de Bunny Express"), h("button", { class: "btn chico", id: "cfg-redes", onclick: editarRedes }, "Cambiar")),
       h("p", { class: "suave" }, "Aparecen en la página de cada vendedora y en la consulta de la compradora."),
       h("div", { class: "lista-simple" }, [["red_tiktok", "TikTok"], ["red_facebook", "Facebook"], ["red_whatsapp", "WhatsApp de atención"]].map(([k, t]) =>
@@ -2014,30 +2126,6 @@ async function paginaVendedora(enlace) {
     return `${saludo}, tu paquete ${verCodigo(p.codigo)} ya está en Bunny Express (${p.destino}). Para recogerlo presenta tu código para recoger: ${p.retiro}.` +
       textoCosto(costoDe(p), p.por_cobrar) + ` Mira aquí dónde está y en qué piso antes de venir: ${enlaceConsulta(enlacesClienta[p.codigo] || p.retiro)}`;
   };
-  const cambiarDestino = p => {
-    const ex = extra.paquetes[p.codigo] || {}, actual = extra.destinos.find(x => x.nombre === p.destino);
-    const opciones = extra.destinos.filter(x => x.nombre !== p.destino && !(ex.pedido && ex.pedido.destino === x.nombre));
-    const sel = h("select", { id: "portal-destino" }, h("option", { value: "" }, "Elige el destino nuevo…"),
-      ex.pedido && actual ? h("option", { value: String(actual.id) }, `Dejarlo en ${actual.nombre} (cancelar el pedido)`) : null,
-      opciones.map(x => h("option", { value: String(x.id) }, x.nombre)));
-    const boton = h("button", { class: "btn ancho", id: "portal-destino-ok" }, "Cambiar destino");
-    boton.addEventListener("click", () => intentar(async () => {
-      if (!sel.value) throw new Error("Elige el destino nuevo.");
-      const r = ok(await sb.rpc("pedir_cambio_destino", { p_enlace: enlace, p_codigo: p.codigo, p_destino: Number(sel.value) }));
-      cerrar();
-      toast(r.estado === "aplicado" ? `Listo: ${verCodigo(p.codigo)} ahora va a ${r.destino}` :
-            r.estado === "cancelado" ? "Pedido cancelado: sigue yendo a " + r.destino :
-            `Pedido: Bunny Express lo cambia a ${r.destino} al armar el envío`, "bien");
-      paginaVendedora(enlace);
-    }, boton));
-    const cerrar = hoja("Cambiar destino de " + verCodigo(p.codigo), h("div", { class: "pila" },
-      h("p", {}, "Ahora va a ", h("strong", {}, p.destino), "."),
-      ex.pedido ? h("div", { class: "aviso-caja" }, `Ya pediste cambiarlo a ${ex.pedido.destino}.`) : null,
-      h("label", { class: "campo" }, "¿A dónde lo mandamos?", sel),
-      Number(extra.precio) > 0 ? h("p", { class: "suave" }, `El cambio cuesta ${bs(extra.precio)} y se suma a lo que paga quien recoge. Tu clienta lo verá en su enlace.`) : null,
-      esCodigoQR(p.codigo) ? null : h("p", { class: "suave" }, "Bunny Express le pone la etiqueta nueva cuando arme el envío."),
-      boton));
-  };
   const enviarTodas = () => {
     const conCel = d.paquetes.filter(p => p.retiro && p.cliente_tel);
     const faltan = conCel.filter(p => !enviados.has(p.codigo));
@@ -2098,8 +2186,7 @@ async function paginaVendedora(enlace) {
       p.fotos.length ? h("div", { class: "fotos" }, p.fotos.slice().reverse().map(r => h("a", { href: urlFoto(r), target: "_blank", rel: "noopener" }, h("img", { src: urlFoto(r), alt: "Foto de " + p.codigo, loading: "lazy" })))) : null,
       p.retiro ? h("div", { class: "ok-caja fila", style: "justify-content:space-between" }, h("span", {}, "Código para recoger"), h("span", { class: "cod" }, p.retiro)) : null,
       p.retiro ? lineaCosto(ex.costo, p.por_cobrar) : null,
-      ex.pedido ? h("div", { class: "aviso-caja" }, `🟡 Pediste cambiarlo a ${ex.pedido.destino}. Bunny Express lo cambia al armar el envío.`) : null,
-      p.retiro && ex.se_puede && extra.destinos.length ? h("button", { class: "btn sec chico", type: "button", onclick: () => cambiarDestino(p) }, "Cambiar destino") : null,
+      p.retiro && ex.se_puede ? lineaCambiarWhatsapp(p.codigo, extra.whatsapp, extra.precio) : null,
       p.retiro ? h("div", { class: "campo" }, "Tu clienta", h("div", { class: "fila" }, h("span", { class: "crece" }, ali), h("span", { class: "crece" }, cel), guardar)) : null,
       p.retiro ? h("div", { class: "fila" },
         h("a", { class: "btn verde chico crece", href: `https://wa.me/${tel}?text=` + encodeURIComponent(msgClienta), target: "_blank", rel: "noopener", onclick: () => { marcarEnviado(p.codigo); setTimeout(pintar, 300); } },
@@ -2426,6 +2513,7 @@ function tarjetaConsulta(p) {
     h("div", { class: "destino-grande", style: "background:" + p.color }, "→ " + p.destino),
     h("div", { style: "font-size:18px;font-weight:700" }, p.situacion.texto),
     lineaCosto(p.costo, p.por_cobrar),
+    p.cambiar ? lineaCambiarWhatsapp(p.codigo, p.cambiar.whatsapp, p.cambiar.precio) : null,
     p.recoger && p.situacion.clave !== "entregado" && (p.recoger.direccion || p.recoger.aliado) ? h("div", { class: "tarjeta", style: "background:transparent" },
       h("strong", {}, "Dónde recoger: " + [p.recoger.nombre, p.recoger.aliado].filter(Boolean).join(" · ")),
       p.recoger.direccion ? h("div", {}, p.recoger.direccion) : null, p.recoger.horario ? h("div", { class: "suave" }, "Horario: " + p.recoger.horario) : null) : null,
