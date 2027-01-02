@@ -581,6 +581,14 @@ async function comprobanteQR(ids, codigo, detalle) {
   ok(await sb.rpc("preparar_comprobante", { p_ids: ids, p_ruta: ruta }));
   return ruta;
 }
+// Historial del número de la clienta (archivo 20)
+function lineasRegistroClienta(reg, conOrigen) {
+  if (!reg || !reg.length) return null;
+  const ORIGEN = { recepcion: "al recibir", enlace: "la vendedora", brinco: "Bunny Express" };
+  return h("div", { class: "suave registro-clienta", style: "font-size:13px" }, reg.map(r => h("div", {},
+    r.tipo === "numero" ? `📱 Número ${r.numero || "—"} · ${fecha(r.fecha || r.creado_en)}` + (conOrigen ? ` · puso: ${ORIGEN[r.origen] || r.origen}` : "")
+                        : `✉️ Código enviado a ${r.numero || "sin número"} · ${fecha(r.fecha || r.creado_en)}`)));
+}
 function hojaQrPago(codigo) {
   if (!E.ajustes.qr_pago_cambio) return toast("Todavía no hay QR de pago. Súbelo en Más → Configuración.", "mal");
   const url = urlFoto(E.ajustes.qr_pago_cambio);
@@ -1216,6 +1224,8 @@ async function vistaPaquete(id) {
   if (!p) return;
   const fotos = h("div", { class: "fotos" });
   const avisoCambio = h("div", { id: "det-cambio" });
+  const cajaNumeros = h("div", { id: "det-numeros" });
+  let numeroBloqueado = false;
   const historialCobros = h("div", { class: "lista-simple" });
   const cuerpo = h("div", { class: "pila" });
   const recargar = () => { cerrar(); if (E.pestana === "buscar") document.getElementById("boton-buscar")?.click(); else ir(E.pestana); };
@@ -1224,6 +1234,7 @@ async function vistaPaquete(id) {
     h("div", { class: "fila" }, h("span", { class: "cod crece" }, verCodigo(p.codigo)), chipEstado(p.estado)),
     h("div", { class: "destino-grande", style: "background:" + p.destino_color }, "→ " + p.destino),
     avisoCambio,
+    cajaNumeros,
     h("div", { class: "lista-simple" },
       h("div", {}, "Está en: ", h("strong", {}, p.ubicacion), p.estado === "en_camino" ? " (en camino)" : ""),
       p.codigo_anterior ? h("div", {}, "Código anterior: ", h("strong", {}, p.codigo_anterior)) : null,
@@ -1276,7 +1287,8 @@ async function vistaPaquete(id) {
       accion("Notas", "sec", async () => {
         const v = await formulario("Notas de " + p.codigo, [
           { clave: "cliente_nombre", etiqueta: "Nombre de la clienta (opcional)" },
-          { clave: "cliente_tel", etiqueta: "Celular de la clienta (opcional)", tipo: "tel" },
+          { clave: "cliente_tel", etiqueta: "Celular de la clienta (opcional)", tipo: "tel",
+            ayuda: numeroBloqueado ? (puede("corregir") ? "Este número ya tuvo 2. Si lo cambias, queda anotado a tu nombre." : "Este número ya tuvo 2 y está bloqueado. Solo quien tiene el permiso Corregir puede cambiarlo.") : null },
           { clave: "notas", etiqueta: "Notas", tipo: "area" }], p);
         if (!v) return;
         ok(await sb.from("paquetes").update({ cliente_nombre: v.cliente_nombre || null,
@@ -1343,6 +1355,12 @@ async function vistaPaquete(id) {
     }));
   }
   const cerrar = hoja("Paquete " + verCodigo(p.codigo), cuerpo);
+  sb.from("registro_clienta").select("tipo,numero,origen,creado_en").eq("paquete_id", p.id).order("creado_en").then(r => {
+    if (r.error || !r.data || !r.data.length) return;
+    numeroBloqueado = r.data.filter(x => x.tipo === "numero").length >= 2;
+    pon(cajaNumeros, h("div", { class: "tarjeta", style: "background:transparent" },
+      h("strong", {}, "Número de la clienta" + (numeroBloqueado ? " · 🔒 bloqueado (ya tuvo 2)" : "")), lineasRegistroClienta(r.data, true)));
+  });
   if (p.estado === "pendiente") cambiosDe([p.id]).then(mp => {
     const c = (mp.get(p.id) || {}).pendiente; if (!c) return;
     pon(avisoCambio, h("div", { class: "aviso-caja fila" },
@@ -2139,6 +2157,10 @@ async function paginaVendedora(enlace) {
   let enlacesClienta = {}, extra = { destinos: [], paquetes: {}, precio: 0 };
   try { enlacesClienta = ok(await sb.rpc("enlaces_vendedora", { p_enlace: enlace })) || {}; } catch (e) { enlacesClienta = {}; }
   try { extra = ok(await sb.rpc("portal_cambios", { p_enlace: enlace })) || extra; } catch (e) { /* antes del archivo 15 */ }
+  let clienta = {};
+  const cargarClienta = async () => { try { clienta = ok(await sb.rpc("portal_clienta", { p_enlace: enlace })) || {}; } catch (e) { clienta = {}; } };
+  await cargarClienta();
+  const anotarEnvio = c => { sb.rpc("registrar_envio", { p_enlace: enlace, p_codigo: c }).then(() => {}, () => {}); };
   const claveEnv = "brinco-enviados-" + String(enlace).slice(0, 12);
   let enviados = new Set();
   try { enviados = new Set(JSON.parse(localStorage.getItem(claveEnv) || "[]")); } catch {}
@@ -2166,7 +2188,7 @@ async function paginaVendedora(enlace) {
       }
       const p = faltan[i];
       const botonIr = h("a", { class: "btn verde ancho", id: "enviar-siguiente", href: `https://wa.me/${telWhatsapp(p.cliente_tel)}?text=` + encodeURIComponent(mensajeClienta(p)), target: "_blank", rel: "noopener",
-        onclick: () => { marcarEnviado(p.codigo); i++; setTimeout(paso, 300); } }, "Enviar a " + (p.cliente_nombre || p.cliente_tel) + " por WhatsApp");
+        onclick: () => { marcarEnviado(p.codigo); anotarEnvio(p.codigo); i++; setTimeout(paso, 300); } }, "Enviar a " + (p.cliente_nombre || p.cliente_tel) + " por WhatsApp");
       pon(caja, h("div", { class: "suave" }, `${i + 1} de ${faltan.length}`),
         h("div", { class: "tarjeta" }, h("span", { class: "cod" }, verCodigo(p.codigo)), " → " + p.destino, h("div", {}, [p.cliente_nombre, p.cliente_tel].filter(Boolean).join(" · "))),
         botonIr, h("p", { class: "suave" }, "Envía el mensaje en WhatsApp y vuelve aquí: te muestro la siguiente."),
@@ -2188,8 +2210,9 @@ async function paginaVendedora(enlace) {
   const tarjeta = p => {
     const msgClienta = p.retiro ? mensajeClienta(p) : "";
     const ex = extra.paquetes[p.codigo] || {};
+    const cl = clienta[p.codigo] || {}, numeros = (cl.registro || []).filter(r => r.tipo === "numero").length;
     const tel = p.cliente_tel ? telWhatsapp(p.cliente_tel) : "";
-    const cel = h("input", { type: "tel", inputMode: "numeric", placeholder: "Celular", value: p.cliente_tel || "", "aria-label": "Celular de la clienta de " + p.codigo });
+    const cel = h("input", { type: "tel", inputMode: "numeric", placeholder: "Celular", value: p.cliente_tel || "", "aria-label": "Celular de la clienta de " + p.codigo, disabled: !!cl.bloqueado });
     const ali = h("input", { type: "text", placeholder: "Alias", value: p.cliente_nombre || "", "aria-label": "Nombre de la clienta de " + p.codigo });
     const guardar = h("button", { class: "btn sec chico", type: "button" }, "Guardar");
     guardar.addEventListener("click", () => intentar(async () => {
@@ -2197,6 +2220,7 @@ async function paginaVendedora(enlace) {
       if (t && !/^\d{8}$/.test(t)) throw new Error("El celular debe tener 8 números.");
       const r = ok(await sb.rpc("guardar_clienta", { p_enlace: enlace, p_codigo: p.codigo, p_nombre: ali.value, p_celular: t }));
       Object.assign(p, { cliente_nombre: r.cliente_nombre, cliente_tel: r.cliente_tel });
+      await cargarClienta();
       toast("Guardado", "bien"); pintar();
     }, guardar));
     return h("div", { class: "tarjeta" },
@@ -2211,8 +2235,11 @@ async function paginaVendedora(enlace) {
       p.retiro ? lineaCosto(ex.costo, p.por_cobrar) : null,
       p.retiro && ex.se_puede ? lineaCambiarWhatsapp(p.codigo, extra.whatsapp, extra.precio) : null,
       p.retiro ? h("div", { class: "campo" }, "Tu clienta", h("div", { class: "fila" }, h("span", { class: "crece" }, ali), h("span", { class: "crece" }, cel), guardar)) : null,
+      p.retiro && cl.bloqueado ? h("div", { class: "aviso-caja", style: "font-size:14px" }, "🔒 Este número ya se cambió una vez y quedó bloqueado. Para cambiarlo, escribe a Bunny Express.") : null,
+      p.retiro && !cl.bloqueado && numeros === 1 ? h("div", { class: "suave", style: "font-size:13px" }, "Puedes cambiar el número una sola vez.") : null,
+      p.retiro ? lineasRegistroClienta(cl.registro, false) : null,
       p.retiro ? h("div", { class: "fila" },
-        h("a", { class: "btn verde chico crece", href: `https://wa.me/${tel}?text=` + encodeURIComponent(msgClienta), target: "_blank", rel: "noopener", onclick: () => { marcarEnviado(p.codigo); setTimeout(pintar, 300); } },
+        h("a", { class: "btn verde chico crece", href: `https://wa.me/${tel}?text=` + encodeURIComponent(msgClienta), target: "_blank", rel: "noopener", onclick: () => { marcarEnviado(p.codigo); anotarEnvio(p.codigo); setTimeout(pintar, 300); } },
           tel ? "Enviar a " + (p.cliente_nombre || p.cliente_tel) : "Enviar a mi clienta"),
         h("button", { class: "btn sec chico", onclick: () => copiar(msgClienta, "Mensaje copiado") }, "Copiar")) : null);
   };
@@ -2240,6 +2267,7 @@ async function paginaVendedora(enlace) {
       h("div", { class: "tarjeta" }, h("span", { class: "suave" }, "En camino o por salir"), h("span", { class: "numero-grande", style: "color:var(--aviso)" }, cuenta("camino") + cuenta("preparando")))),
     h("div", { class: "tarjeta", id: "portal-avisos" }, h("h2", {}, "Avisar a tus clientas"),
       h("p", { class: "suave" }, "Desde aquí mandas a cada clienta su código para recoger, cuando quieras y sin hacer fila."),
+      h("div", { class: "aviso-caja", id: "portal-regla-codigo", style: "font-size:14px" }, "Quien tenga el código recoge el paquete. Compártelo solo con quien va a recoger."),
       h("button", { class: "btn verde ancho", id: "portal-enviar-todas", onclick: enviarTodas }, "Enviar a mis clientas, una tras otra"),
       h("button", { class: "btn sec ancho", id: "portal-copiar-todos", onclick: copiarTodos }, "Copiar todos los códigos")),
     filtro,
@@ -2543,6 +2571,9 @@ function tarjetaConsulta(p) {
     p.recoger && p.recoger.aviso ? h("div", { class: "aviso-caja" }, h("strong", {}, "⚠ Aviso: "), p.recoger.aviso) : null,
     p.situacion.clave === "listo" ? h("p", { class: "suave" }, "Presenta tu código para recoger. Si mandas a otra persona, dale el código.") : null,
     p.tienda ? h("div", { class: "suave" }, "Tienda: " + p.tienda) : null,
+    p.tienda_tel && telWhatsapp(p.tienda_tel) ? h("div", { class: "fila reclamo-vendedora", style: "align-items:center" },
+      h("span", { class: "crece suave" }, "¿Algún problema con tu pedido? Habla con tu vendedora."),
+      h("a", { class: "btn sec chico", href: `https://wa.me/${telWhatsapp(p.tienda_tel)}?text=` + encodeURIComponent(`Hola, tengo una consulta sobre mi pedido (paquete ${verCodigo(p.codigo)} en Bunny Express).`), target: "_blank", rel: "noopener" }, "Escribir a " + (p.tienda || "la vendedora"))) : null,
     p.tiktok ? botonTiktok(p.tiktok, "Ver más productos de " + p.tienda, "consulta-tiktok-tienda") : null);
 }
 function pintarConsulta(res, d) {
