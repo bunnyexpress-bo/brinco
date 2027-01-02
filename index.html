@@ -152,6 +152,9 @@
    BRINCO · por Bunny Express — App del mostrador · Etapa 1
    Un solo archivo. Se conecta a la base de datos BRINCO en Supabase.
    ===================================================================== */
+// Archivo 23: el enlace secreto no se lee de las tablas
+const COLS_LUGAR = "id,nombre,tipo,color,direccion,dias,despacha_feriados,pide_codigo,activo,acuerdo_cobrado,acuerdo_pagado,aliado,horario,aviso,traslado,precio_peque,precio_mediano,precio_grande,precio_extra,cobra_dias_extra,acuerdo_tipo,acuerdo_porcentaje,traslado_para_aliado,practica,letra_recepcion,etiquetas";
+const COLS_VENDEDORA = "id,nombre,telefono,frecuente,creado_por,creado_en,tiktok";
 const CONFIG = {
   url: "https://dhlwluyskvzikqblvzsj.supabase.co",
   llave: "sb_publishable_sXZQXvFOX9xRicQAX4tDKA_DgebFx02",   // llave pública (no es secreta)
@@ -592,7 +595,7 @@ async function comprobanteQR(ids, codigo, detalle) {
 // Historial del número de la clienta (archivo 20)
 function lineasRegistroClienta(reg, conOrigen) {
   if (!reg || !reg.length) return null;
-  const ORIGEN = { recepcion: "al recibir", enlace: "la vendedora", brinco: "Bunny Express" };
+  const ORIGEN = { recepcion: "al recibir", enlace: "desde el enlace de la vendedora", brinco: "Bunny Express" };
   return h("div", { class: "suave registro-clienta", style: "font-size:13px" }, reg.map(r => h("div", {},
     r.tipo === "numero" ? `📱 Número ${r.numero || "—"} · ${fecha(r.fecha || r.creado_en)}` + (conOrigen ? ` · puso: ${ORIGEN[r.origen] || r.origen}` : "")
     : r.tipo === "codigo_nuevo" ? `🔑 Código para recoger nuevo por el cambio de número · ${fecha(r.fecha || r.creado_en)} (el anterior ya no sirve)`
@@ -648,9 +651,10 @@ function piePublico() {
   return pie;
 }
 function baseApp() { return location.origin + location.pathname; }
-function enlaceVendedora(v) { return v && v.enlace ? baseApp() + "?v=" + v.enlace : ""; }
+function enlaceVendedora(t) { return t ? baseApp() + "?v=" + t : ""; }
+async function pedirEnlaceVendedora(v) { return enlaceVendedora(ok(await sb.rpc("enlace_vendedora_para_enviar", { p_vendedora: v.id }))); }
 function enlaceConsulta(clave) { return baseApp() + "?c=" + clave; }
-function enlacePunto(l) { return l && l.enlace ? baseApp() + "?p=" + l.enlace : ""; }
+function enlacePunto(t) { return t ? baseApp() + "?p=" + t : ""; }
 function diaCorto(iso) { const [, m, d] = String(iso).split("-"); return `${d}/${m}`; }
 function lunesDe(fechaIso) { const d = new Date(fechaIso + "T12:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.toISOString().slice(0, 10); }
 function lineasCuenta(s, punto) {
@@ -752,7 +756,7 @@ async function urlFirmada(cubo, ruta) {
 /* ---------- arranque y sesión ---------- */
 async function cargarBase() {
   const [lug, ser, aj] = await Promise.all([
-    sb.from("lugares").select("*").order("id"),
+    sb.from("lugares").select(COLS_LUGAR).order("id"),
     sb.from("series").select("*").order("letra"),
     sb.from("ajustes").select("*")
   ]);
@@ -874,7 +878,7 @@ VISTAS.recibir = async function (m) {
     if (q.length < 2) { pon(res); return; }
     const d = soloDigitos(q);
     const filtro = d.length >= 3 && d.length === q.length ? `telefono.like.*${d}*` : `nombre.ilike.*${q}*`;
-    const vs = await intentar(async () => ok(await sb.from("vendedoras").select("*").or(filtro).order("nombre").limit(8)));
+    const vs = await intentar(async () => ok(await sb.from("vendedoras").select(COLS_VENDEDORA).or(filtro).order("nombre").limit(8)));
     if (!vs) return;
     pon(res, 
       ...vs.map(v => h("div", { class: "fila toca", onclick: () => empezarLote(v) },
@@ -901,7 +905,7 @@ async function nuevaVendedora(sugerido) {
   ], d.length === sugerido.length ? { telefono: d } : { nombre: sugerido });
   if (!v) return;
   const nueva = await intentar(async () => ok(await sb.from("vendedoras")
-    .insert({ nombre: v.nombre, telefono: soloDigitos(v.telefono) || null, frecuente: v.frecuente }).select().single()));
+    .insert({ nombre: v.nombre, telefono: soloDigitos(v.telefono) || null, frecuente: v.frecuente }).select(COLS_VENDEDORA).single()));
   if (nueva) empezarLote(nueva);
 }
 async function empezarLote(v) {
@@ -911,7 +915,7 @@ async function empezarLote(v) {
   ir("recibir");
 }
 async function abrirLote(id) {
-  const l = await intentar(async () => ok(await sb.from("lotes").select("*, vendedoras(*)").eq("id", id).single()));
+  const l = await intentar(async () => ok(await sb.from("lotes").select("*, vendedoras(" + COLS_VENDEDORA + ")").eq("id", id).single()));
   if (!l) return;
   E.lote = { id: l.id, vendedora: l.vendedoras, paquetes: [], ultimo: "", avisado: !!l.avisado_en };
   ir("recibir");
@@ -1131,11 +1135,11 @@ function resumenPorDestino(paquetes) {
   for (const p of paquetes) if (p.estado === "pendiente" || p.estado === "en_camino") r.set(p.destino_id, (r.get(p.destino_id) || 0) + 1);
   return [...r.entries()].sort((x, y) => y[1] - x[1]);
 }
-function textoAviso(L) {
+function textoAviso(L, url) {
   const res = resumenPorDestino(L.paquetes), total = res.reduce((t, [, n]) => t + n, 0);
   return `Hola ${L.vendedora.nombre}, Bunny Express recibió ${total} paquete(s): ` +
     res.map(([d, n]) => `${lugar(d).nombre} ${n}`).join(" · ") +
-    `.\n\nMira cada paquete, su código para recoger y dónde está, aquí:\n${enlaceVendedora(L.vendedora)}` +
+    `.\n\nMira cada paquete, su código para recoger y dónde está, aquí:\n${url}` +
     `\n\nDesde ese enlace puedes mandar a cada clienta su código para recoger, una tras otra. No necesitas esperar en el mostrador.` +
     `\n\nSin código no se entrega.`;
 }
@@ -1153,8 +1157,9 @@ function cajaCobroLote(L) {
       h("div", { class: "fila" }, h("span", { class: "crece" }, `Por cobrar a quien recoja: ${porCobrar.length}`), h("strong", {}, bs(falta)))),
     porCobrar.length ? h("p", { class: "suave" }, "Si la vendedora quiere pagar alguno después: Buscar y entregar → el paquete → Cobrar ahora.") : null);
 }
-function vistaAviso() {
-  const L = E.lote, msg = textoAviso(L), tel = telWhatsapp(L.vendedora.telefono);
+async function vistaAviso() { return intentar(vistaAviso2); }
+async function vistaAviso2() {
+  const L = E.lote, url = await pedirEnlaceVendedora(L.vendedora), msg = textoAviso(L, url), tel = telWhatsapp(L.vendedora.telefono);
   const marcar = () => intentar(async () => { ok(await sb.rpc("marcar_avisado", { p_lote: L.id })); L.avisado = true; });
   const res = resumenPorDestino(L.paquetes);
   const cuerpo = h("div", { class: "pila" },
@@ -1163,7 +1168,7 @@ function vistaAviso() {
       h("div", { class: "destino-grande fila", style: "background:" + lugar(d).color + ";justify-content:space-between" },
         h("span", {}, lugar(d).nombre), h("span", { class: "numero-grande", style: "font-size:26px" }, n)))),
     cajaCobroLote(L),
-    h("pre", { class: "mensaje", id: "mensaje-aviso" }, msg),
+    h("pre", { class: "mensaje", id: "mensaje-aviso" }, msg.replace(url, "🔒 (enlace secreto de la vendedora: se agrega al enviar)")),
     tel ? h("a", { class: "btn verde ancho", href: `https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, target: "_blank", rel: "noopener", onclick: marcar }, "Abrir WhatsApp con el mensaje")
         : h("div", { class: "aviso-caja" }, "Esta vendedora no tiene celular registrado. Copia el mensaje y envíaselo."),
     tel ? h("a", { class: "btn sec ancho", href: `sms:+${tel}?body=${encodeURIComponent(msg)}`, onclick: marcar }, "Enviar por SMS") : null,
@@ -1254,7 +1259,7 @@ async function vistaPaquete(id) {
       p.notas ? h("div", {}, "Notas: " + p.notas) : null,
       p.estado === "entregado" ? h("div", {}, h("strong", {}, "Entregado " + fecha(p.cerrado_en)), " por " + (p.cerro || "?"),
         h("div", {}, "Recogió: " + p.retiro_nombre + (p.retiro_celular ? " · " + p.retiro_celular : "") + " · " +
-          (p.retiro_es_titular === null || p.retiro_es_titular === undefined ? "entregado por el punto (con su enlace)" : p.retiro_es_titular ? "titular" : (p.retiro_parentesco || "no es titular"))),
+          (p.retiro_firma ? "" : "entregó el punto con su enlace · ") + (p.retiro_es_titular === null || p.retiro_es_titular === undefined ? "" : p.retiro_es_titular ? "titular (su celular registrado)" : "⚠ " + (p.retiro_parentesco || "no es titular"))),
         h("div", { class: p.retiro_con_codigo ? "suave" : "error-caja" }, p.retiro_con_codigo ? "Con código para recoger" : "ENTREGADO SIN CÓDIGO")) : null,
       p.motivo ? h("div", {}, "Motivo: " + p.motivo) : null,
       p.intentos_fallidos >= 5 ? h("div", { class: "error-caja" }, "Bloqueado por 5 códigos incorrectos.") : null),
@@ -1409,6 +1414,24 @@ async function vistaEntregar(paquetes, codigoPrevio) {
   const parentesco = h("input", { type: "text", id: "ent-parentesco", placeholder: "hermano, amiga, esposo…" });
   const cajaParentesco = h("label", { class: "campo", hidden: true }, "¿Qué es de la titular?", parentesco);
   titular.addEventListener("change", () => { cajaParentesco.hidden = titular.value !== "no"; });
+  // Archivo 23: comparar con el celular registrado de la clienta
+  const registrados = [...new Set(paquetes.map(p => soloDigitos(p.cliente_tel || "")).filter(Boolean))];
+  const avisoCel = h("div", { id: "ent-aviso-celular", hidden: true });
+  const revisarCelular = () => {
+    const c = soloDigitos(celular.value), opSi = titular.querySelector('option[value="si"]');
+    if (!registrados.length || c.length < 6) { avisoCel.hidden = true; opSi.disabled = false; return; }
+    avisoCel.hidden = false;
+    if (registrados.includes(c)) {
+      avisoCel.className = "ok-caja"; avisoCel.textContent = "✓ Es el celular registrado de la clienta."; opSi.disabled = false;
+      if (!titular.value) titular.value = "si";
+    } else {
+      avisoCel.className = "error-caja";
+      avisoCel.textContent = `⚠ Este celular NO es el registrado de la clienta (termina en ${registrados.map(r => r.slice(-2)).join(" o ")}). Queda como pariente o amigo.`;
+      opSi.disabled = true; titular.value = "no"; if (!parentesco.value.trim()) parentesco.value = "pariente o amigo";
+    }
+    cajaParentesco.hidden = titular.value !== "no";
+  };
+  celular.addEventListener("input", revisarCelular);
   const sinCodigo = h("input", { type: "checkbox", id: "ent-sin-codigo" });
   const carnet = h("input", { type: "text", id: "ent-carnet", inputMode: "numeric" });
   const motivo = h("input", { type: "text", id: "ent-motivo", placeholder: "perdió el celular, no le llegó el mensaje…" });
@@ -1453,6 +1476,7 @@ async function vistaEntregar(paquetes, codigoPrevio) {
         p_nombre: nombre.value.trim(), p_celular: soloDigitos(celular.value), p_es_titular: titular.value === "si",
         p_parentesco: titular.value === "no" ? parentesco.value.trim() : null, p_firma: ruta,
         p_carnet: sin ? carnet.value.trim() : null, p_motivo: sin ? motivo.value.trim() : null, p_metodo: metodo.valor() }));
+      if (!r.ok && r.aviso_celular) { titular.value = "no"; revisarCelular(); falla(r.mensaje); return; }
       if (!r.ok) { falla(r.cobrar ? r.mensaje : r.mensaje + " Quedan pocos intentos antes de que se bloquee."); return; }
       cerrar(); toast(`Entregado: ${paquetes.map(p => verCodigo(p.codigo)).join(", ")}` + (Number(r.cobrado) > 0 ? ` · cobrado ${bs(r.cobrado)}` : ""), "bien"); ir("buscar");
     } catch (e) { falla(traducir(e.message)); }
@@ -1479,7 +1503,7 @@ async function vistaEntregar(paquetes, codigoPrevio) {
     pide ? null : h("div", { class: "aviso-caja" }, "En este lugar no se exige código para recoger."),
     pide && puede("entregar_sin_codigo") ? h("label", { class: "marca-check" }, sinCodigo, "No tiene el código (entregar con carnet)") : null, cajaSin,
     h("label", { class: "campo" }, "Nombre de quien recoge", nombre),
-    h("label", { class: "campo" }, "Celular de quien recoge", celular),
+    h("label", { class: "campo" }, "Celular de quien recoge", celular), avisoCel,
     h("label", { class: "campo" }, "¿Es la titular del paquete?", titular), cajaParentesco,
     h("div", { class: "campo" }, h("div", { class: "fila" }, h("span", { class: "crece" }, "Firma con el dedo"), h("button", { class: "btn sec chico", type: "button", onclick: F.limpiar }, "Borrar firma")), F.lienzo),
     cajaCobro, err, boton);
@@ -1855,22 +1879,35 @@ VISTAS.precios = async function (m) {
         h("span", { class: "btn sec chico" }, "Editar"))))
         : h("p", { class: "suave" }, "No hay promociones.")));
 };
+// Archivo 23: el enlace de la vendedora se pide a la base y queda anotado quién lo pidió
+async function hojaEnlaceVendedora(v) {
+  return intentar(async () => {
+    const url = await pedirEnlaceVendedora(v), jefe = puede("configurar");
+    const msg = "Hola " + v.nombre + ", este es tu enlace de Bunny Express para ver tus paquetes y códigos de retiro:\n" + url;
+    const tel = telWhatsapp(v.telefono);
+    const quienes = jefe ? ok(await sb.rpc("enlaces_pedidos_vendedora", { p_vendedora: v.id })) : [];
+    hoja("Enlace de " + v.nombre, h("div", { class: "pila", id: "hoja-enlace-vendedora" },
+      h("p", { class: "suave" }, "Con este enlace la vendedora ve sus paquetes y los códigos para recoger. Mándaselo solo a ella, a su número."),
+      tel ? h("a", { class: "btn verde ancho", id: "vend-whatsapp", target: "_blank", rel: "noopener", href: `https://wa.me/${tel}?text=${encodeURIComponent(msg)}` }, "Abrir WhatsApp con el enlace")
+          : h("div", { class: "aviso-caja" }, "Esta vendedora no tiene celular registrado." + (jefe ? " Copia el enlace y mándaselo." : " Pide a administración que le mande el enlace.")),
+      jefe ? h("button", { class: "btn sec ancho", onclick: () => copiar(url, "Enlace copiado") }, "Copiar enlace") : null,
+      jefe ? h("a", { class: "btn sec ancho", href: url, target: "_blank", rel: "noopener" }, "Ver su página") : null,
+      jefe && quienes.length ? h("div", { class: "suave", id: "vend-quienes" }, "Pidieron este enlace: " + quienes.map(x => (x.quien || "?") + " " + fecha(x.fecha)).join(" · ")) : null));
+  });
+}
 VISTAS.vendedoras = async function (m) {
   const cab = volverMas("Vendedoras");
   const q = h("input", { type: "text", id: "buscar-vendedora", placeholder: "Buscar por nombre o celular", autocomplete: "off" });
   const lista = h("div", { class: "lista-simple" });
   const pintar = async () => {
     const t = q.value.trim().replace(/[,()"%*]/g, ""), d = soloDigitos(t);
-    let cons = sb.from("vendedoras").select("*").order("nombre").limit(100);
+    let cons = sb.from("vendedoras").select(COLS_VENDEDORA).order("nombre").limit(100);
     if (t) cons = cons.or(d && d.length === t.length ? `telefono.like.*${d}*` : `nombre.ilike.*${t}*`);
     const vs = ok(await cons);
     pon(lista, ...(vs.length ? vs.map(v => h("div", { class: "pila", style: "gap:8px" },
       h("div", {}, h("strong", {}, v.nombre), h("div", { class: "suave" }, (v.telefono || "sin celular") + (v.tiktok ? " · TikTok: " + v.tiktok.replace(/^https?:\/\/(www\.)?/, "") : ""))),
       h("div", { class: "fila" },
-        h("button", { class: "btn sec chico", onclick: () => copiar(enlaceVendedora(v), "Enlace copiado") }, "Copiar enlace"),
-        h("a", { class: "btn sec chico", href: enlaceVendedora(v), target: "_blank", rel: "noopener" }, "Ver su página"),
-        v.telefono ? h("a", { class: "btn sec chico", target: "_blank", rel: "noopener",
-          href: `https://wa.me/${telWhatsapp(v.telefono)}?text=${encodeURIComponent("Hola " + v.nombre + ", este es tu enlace de Bunny Express para ver tus paquetes y códigos de retiro:\n" + enlaceVendedora(v))}` }, "Enviar por WhatsApp") : null,
+        h("button", { class: "btn sec chico", id: "vend-enlace-" + v.id, onclick: () => hojaEnlaceVendedora(v) }, "Enviar su enlace"),
         h("button", { class: "btn sec chico", onclick: () => intentar(async () => {
           const f = await formulario("TikTok de " + v.nombre, [{ clave: "tiktok", etiqueta: "Usuario o enlace de TikTok", ayuda: "Ejemplo: @tiendahermosa. Déjalo vacío para quitarlo." }], v, "Guardar");
           if (!f) return; ok(await sb.from("vendedoras").update({ tiktok: f.tiktok || null }).eq("id", v.id)); toast("TikTok guardado", "bien"); pintar();
@@ -2081,7 +2118,7 @@ VISTAS.config = async function (m) {
           l.aliado ? h("div", {}, l.aliado) : null, l.aviso ? h("div", { class: "suave" }, "⚠ " + l.aviso) : null,
           h("div", { class: "suave" }, ({ local: "Local propio", destino: "Se recoge en los locales", punto: "Punto de entrega" }[l.tipo] || l.tipo) + " · " + (l.dias || []).map(d => DIAS[d - 1]).join(" ") +
             " · letras: " + (E.series.filter(s => s.lugar_id === l.id && s.activo).map(s => s.letra).join(", ") || "ninguna"))),
-        l.tipo === "punto" && l.enlace ? h("button", { class: "btn chico", id: "cfg-enlace-" + l.id, onclick: e => { e.stopPropagation(); hojaEnlacePunto(l); } }, "Enlace") : null,
+        l.tipo === "punto" && puede("configurar") ? h("button", { class: "btn chico", id: "cfg-enlace-" + l.id, onclick: e => { e.stopPropagation(); hojaEnlacePunto(l); } }, "Enlace") : null,
         h("span", { class: "btn sec chico" }, "Editar"))))),
     h("div", { class: "tarjeta" }, h("div", { class: "fila" }, h("h2", { class: "crece" }, "Letras de los códigos"), h("button", { class: "btn chico", id: "cfg-nueva-letra", onclick: nuevaLetra }, "+ Agregar")),
       h("p", { class: "suave" }, "La letra del código decide a dónde va el paquete."),
@@ -2408,16 +2445,34 @@ async function paginaPunto(enlace, pestana) {
       }
       const total = r.aqui.reduce((a, p) => a + Number(p.cobrar), 0);
       const nombre = h("input", { type: "text", id: "punto-nombre", autocomplete: "off" });
+      const celu = h("input", { type: "tel", id: "punto-celular", inputMode: "numeric", autocomplete: "off" });
+      const registrados = [...new Set(r.aqui.map(p => soloDigitos(p.cliente_tel || "")).filter(Boolean))];
+      const avisoCel = h("div", { id: "punto-aviso-celular", hidden: true });
+      const pariente = h("input", { type: "checkbox", id: "punto-pariente" });
+      const cajaPariente = h("label", { class: "marca-check", hidden: true }, pariente, "Sí, es pariente o amigo de la clienta");
+      const revisarCel = () => {
+        const x = soloDigitos(celu.value);
+        if (!registrados.length || x.length < 6) { avisoCel.hidden = true; cajaPariente.hidden = true; return; }
+        const igual = registrados.includes(x);
+        avisoCel.hidden = false; cajaPariente.hidden = igual;
+        avisoCel.className = igual ? "ok-caja" : "error-caja";
+        avisoCel.textContent = igual ? "✓ Es el celular de la clienta." : `⚠ Este celular NO es el de la clienta (termina en ${registrados.map(t => t.slice(-2)).join(" o ")}). Si es pariente o amigo, márcalo.`;
+      };
+      celu.addEventListener("input", revisarCel);
       const entregar = h("button", { class: "btn verde ancho", id: "punto-entregar" }, total > 0 ? `Cobré ${bs(total)} · Entregar` : "Entregar");
       entregar.addEventListener("click", () => intentar(async () => {
         if (!nombre.value.trim()) throw new Error("Escribe el nombre de quien recoge.");
-        const x = ok(await sb.rpc("punto_entregar", { p_enlace: enlace, p_codigo: c, p_nombre: nombre.value, p_ids: r.aqui.map(p => p.id) }));
+        if (!/^\d{6,15}$/.test(soloDigitos(celu.value))) throw new Error("Escribe el celular de quien recoge.");
+        const x = ok(await sb.rpc("punto_entregar", { p_enlace: enlace, p_codigo: c, p_nombre: nombre.value, p_ids: r.aqui.map(p => p.id),
+          p_celular: soloDigitos(celu.value), p_pariente: pariente.checked }));
+        if (x.aviso_celular) { revisarCel(); throw new Error(x.mensaje); }
         toast(`Entregado (${x.entregados})` + (Number(x.cobrado) > 0 ? " · cobraste " + bs(x.cobrado) : ""), "bien"); recargar("entregar");
       }, entregar));
       pon(res, r.aqui.map(p => h("div", { class: "tarjeta" }, cabeza(p),
           h("div", { class: "suave" }, "Tienda: " + p.tienda + (p.cliente_nombre ? " · Para: " + p.cliente_nombre : "")), pago(p), fotosDe(p))),
         r.aqui.length > 1 ? h("div", { class: (total > 0 ? "aviso-caja" : "ok-caja") + " pago-punto" }, h("strong", {}, total > 0 ? "TOTAL A COBRAR " + bs(total) : "Todo pagado · no cobrar")) : null,
-        h("label", { class: "campo" }, "Nombre de quien recoge", nombre), entregar);
+        h("label", { class: "campo" }, "Nombre de quien recoge", nombre),
+        h("label", { class: "campo" }, "Celular de quien recoge", celu), avisoCel, cajaPariente, entregar);
       nombre.focus();
     }, buscar);
     buscar.addEventListener("click", hacer);
@@ -2427,7 +2482,7 @@ async function paginaPunto(enlace, pestana) {
       const d6 = soloDigitos(t); if (d6.length !== 6) throw new Error("Ese QR no es un código para recoger.");
       cod.value = d6; hacer();
     });
-    return [h("p", { class: "suave" }, "Pide a quien recoge el código para recoger de 6 números, o escanea el QR de su celular."), h("div", { class: "tarjeta" }, escanearPunto, cod, buscar), res,
+    return [h("p", { class: "suave" }, "Pide a quien recoge el código para recoger de 6 números, o escanea el QR de su celular. Después anota su nombre y su celular."), h("div", { class: "tarjeta" }, escanearPunto, cod, buscar), res,
       d.entregados_hoy.length ? h("div", { class: "tarjeta" }, h("h2", {}, `Entregados hoy (${d.entregados_hoy.length})`),
         h("div", { class: "lista-simple" }, d.entregados_hoy.map(e => h("div", { class: "fila" }, h("span", { class: "cod" }, e.codigo),
           h("span", { class: "crece suave" }, hora(e.hora) + " · " + e.recogio), h("span", {}, e.ya_pagado ? "pagado" : bs(e.cobro)))))) : null];
@@ -2441,7 +2496,7 @@ async function paginaPunto(enlace, pestana) {
     const tarjeta = p => {
       const tel = p.cliente_tel ? telWhatsapp(p.cliente_tel) : "";
       const msg = `Hola${p.cliente_nombre ? " " + p.cliente_nombre : ""}, tu paquete de ${p.tienda} (${p.codigo}) ya llegó a ${d.punto}` + (d.aliado ? ` · ${d.aliado}` : "") + (d.direccion ? ` (${d.direccion})` : "") + (d.horario ? `. Horario: ${d.horario}` : "") +
-        `. Tu código para recoger es ${p.retiro}.` + (Number(p.cobrar) > 0 ? ` Almacenaje a pagar: ${bs(p.cobrar)}.` : " El almacenaje ya está pagado.");
+        `. Para recogerlo presenta tu código para recoger, el que te mandó tu vendedora.` + (Number(p.cobrar) > 0 ? ` Almacenaje a pagar: ${bs(p.cobrar)}.` : " El almacenaje ya está pagado.");
       const estado = h("span", { class: "suave" }, p.avisado_en ? "Avisado ✓ " + fecha(p.avisado_en) : "Sin avisar");
       const avisar = h("a", { class: "btn verde chico crece", target: "_blank", rel: "noopener",
         href: `https://wa.me/${tel}?text=` + encodeURIComponent(msg) }, tel ? "Avisar por WhatsApp" : "Avisar (no tiene celular)");
@@ -2449,13 +2504,13 @@ async function paginaPunto(enlace, pestana) {
         sb.rpc("punto_avisado", { p_enlace: enlace, p_id: p.id }).then(r => { if (!r.error) { p.avisado_en = r.data; estado.textContent = "Avisado ✓ " + fecha(r.data); } });
       });
       return h("div", { class: "tarjeta" }, cabeza(p),
-        h("div", { class: "suave" }, [p.tienda, p.cliente_nombre, p.cliente_tel].filter(Boolean).join(" · ") + " · retiro " + p.retiro),
+        h("div", { class: "suave" }, [p.tienda, p.cliente_nombre, p.cliente_tel].filter(Boolean).join(" · ")),
         pago(p), fotosDe(p), h("div", { class: "fila" }, avisar, estado));
     };
     const pintar = () => {
       const t = filtro.value.trim().toUpperCase(), td = soloDigitos(t);
       const ps = d.aqui.filter(p => (!soloSin.checked || !p.avisado_en) && (!t || p.codigo.includes(limpiarCodigo(t)) || p.tienda.toUpperCase().includes(t) ||
-        (td.length >= 3 && ((p.cliente_tel || "").includes(td) || p.retiro === td))));
+        (td.length >= 3 && (p.cliente_tel || "").includes(td))));
       pon(lista, ps.slice(0, limite).map(tarjeta),
         ps.length > limite ? h("button", { class: "btn sec ancho", onclick: () => { limite += 40; pintar(); } }, `Ver más (${ps.length - limite})`) : null,
         ps.length ? null : h("p", { class: "suave" }, "No hay paquetes."));
@@ -2540,7 +2595,7 @@ VISTAS.alianzas = async function (m) {
       h("div", { class: "rejilla2" },
         h("button", { class: "btn", id: "ali-enviar-" + a.id, onclick: () => ir("despacho_nuevo", a.id, "alianzas") }, "Enviar paquetes"),
         h("button", { class: "btn sec", id: "ali-ver-" + a.id, onclick: () => ir("alianza", a.id) }, "Ver")),
-      lugar(a.id).enlace ? h("button", { class: "btn sec ancho", id: "ali-enlace-" + a.id, onclick: () => hojaEnlacePunto(lugar(a.id)) }, "Enlace de " + a.nombre) : null))
+      puede("configurar") ? h("button", { class: "btn sec ancho", id: "ali-enlace-" + a.id, onclick: () => hojaEnlacePunto(lugar(a.id)) }, "Enlace de " + a.nombre) : null))
       : h("p", { class: "suave" }, "No hay aliados. Agrégalos en Más → Configuración → Lugares."));
 };
 
@@ -2565,7 +2620,7 @@ VISTAS.alianza = async function (m, id) {
     l.aviso ? h("div", { class: "aviso-caja" }, "⚠ " + l.aviso) : null,
     h("div", { class: "rejilla2" },
       h("button", { class: "btn", onclick: () => ir("despacho_nuevo", id, "alianzas") }, "Enviar paquetes"),
-      l.enlace ? h("button", { class: "btn sec", onclick: () => hojaEnlacePunto(l) }, "Enlace") : null),
+      l.tipo === "punto" && puede("configurar") ? h("button", { class: "btn sec", onclick: () => hojaEnlacePunto(l) }, "Enlace") : null),
     cuenta ? h("div", { class: "tarjeta", id: "ali-cuenta" }, h("h2", {}, "Cuenta de esta semana"), lineasCuenta(cuenta, l.nombre),
       h("p", { class: "suave" }, textoAcuerdo({ ...l, punto: l.nombre })),
       h("button", { class: "btn sec chico", onclick: () => ir("cuentas") }, "Ver otras semanas")) : null,
@@ -2584,8 +2639,9 @@ VISTAS.alianza = async function (m, id) {
         : h("p", { class: "suave" }, "No tiene paquetes ahora.")));
 };
 
-function hojaEnlacePunto(l) {
-  const url = enlacePunto(l);
+async function hojaEnlacePunto(l) { return intentar(() => hojaEnlacePunto2(l)); }
+async function hojaEnlacePunto2(l) {
+  const url = enlacePunto(ok(await sb.rpc("enlace_punto_para_enviar", { p_lugar: l.id })));
   const msg = `Hola, este es el enlace de ${l.nombre} en Brinco (Bunny Express). Ahí ves los paquetes que te mandamos, confirmas cuando llegan, avisas a las compradoras y entregas con su código: ${url}`;
   const cerrar = hoja("Enlace de " + l.nombre, h("div", { class: "pila" },
     h("p", { class: "suave" }, "Mándalo a la persona del punto. No necesita usuario ni contraseña. Quien tenga el enlace puede ver los paquetes de este punto: no lo publiques."),
