@@ -1041,7 +1041,6 @@ async function vistaLote(m) {
 
   const foto = h("input", { type: "file", id: "foto", accept: "image/*", capture: "environment", hidden: true });
   const botonFoto = h("button", { class: "btn oro ancho", type: "button", id: "foto-guardar", style: "min-height:64px;font-size:20px" }, "📷 Foto y guardar");
-  const guardar = h("button", { class: "btn sec chico", id: "guardar-paquete" }, "Guardar sin foto");
   const validar = () => {
     const c = limpiarCodigo(codigo.value);
     if (!esCodigoPaquete(c)) throw new Error(modoEtiqueta === "qr" ? "Escanea la etiqueta QR del paquete." : "Escribe el código: letras y luego números, por ejemplo Q0251, o escanea la etiqueta QR.");
@@ -1057,7 +1056,7 @@ async function vistaLote(m) {
     const fila = { codigo: c, lote_id: L.id, vendedora_id: L.vendedora.id, ubicacion_id: E.lugarId, tamano: tam.valor(),
       cliente_tel: soloDigitos(celCliente.value) || null, cliente_nombre: aliasCliente.value.trim() || null };
     if (!destinoDeCodigo(c)) fila.destino_id = Number(destinoSel.value);
-    botonFoto.disabled = guardar.disabled = true; botonFoto.textContent = "Guardando…";
+    botonFoto.disabled = true; botonFoto.textContent = "Guardando…";
     try {
       const ins = await sb.from("paquetes").insert(fila).select("id,codigo").single();
       if (ins.error && /Ya hay un paquete activo|duplicate key|paquetes_codigo_activo/i.test(ins.error.message + (ins.error.details || ""))) { await mostrarRepetido(c); return; }
@@ -1089,11 +1088,10 @@ async function vistaLote(m) {
       if (navigator.vibrate) try { navigator.vibrate(60); } catch {}
       L.ok = { id: p.id, codigo: p.codigo, nota, foto: fotoUrl, t: Date.now(), anterior, puedeDeshacer: !cobrado };
       ir("recibir");
-    } finally { botonFoto.disabled = guardar.disabled = false; botonFoto.textContent = "📷 Foto y guardar"; }
+    } finally { botonFoto.disabled = false; botonFoto.textContent = "📷 Foto y guardar"; }
   };
   botonFoto.addEventListener("click", () => intentar(async () => { validar(); foto.value = ""; foto.click(); }));
   foto.addEventListener("change", () => { const a = foto.files[0]; if (!a) return; intentar(() => guardarPaquete(a)); });
-  guardar.addEventListener("click", () => intentar(() => guardarPaquete(null)));
 
   const marcados = new Set();
   const unir = h("button", { class: "btn sec chico", hidden: true, onclick: () => intentar(async () => {
@@ -1107,7 +1105,9 @@ async function vistaLote(m) {
       h("div", { class: "crece" }, h("span", { class: "cod" }, verCodigo(p.codigo)), " ", chipLugar(p.destino_id),
         (p.cliente_tel || p.cliente_nombre) ? h("div", {}, [p.cliente_nombre, p.cliente_tel].filter(Boolean).join(" · ")) : null,
         h("div", { class: "suave" }, "Para recoger " + p.codigo_retiro + " · " + nombreTam(p.tamano) + " · " + bs(p.cobro.total) +
-          (Number(p.cobro.falta) > 0 ? "" : " · pagado"))));
+          (Number(p.cobro.falta) > 0 ? "" : " · pagado")),
+        p.estado === "pendiente" && !Number(p.num_fotos) ? h("div", { class: "fila falta-foto" }, h("span", { class: "chip", style: "background:#f9e3e1;color:var(--mal)" }, "📷 Falta foto"),
+          botonFotoNueva("Tomar foto", "foto-falta-" + p.id, async a => { await subirFotoPaquete(p.id, a); toast(verCodigo(p.codigo) + ": foto guardada", "bien"); ir("recibir"); })) : null));
   }));
 
   pon(m,
@@ -1120,15 +1120,24 @@ async function vistaLote(m) {
       h("div", { class: "resumen-paquete" }, textoResumen, botonCambiar),
       opciones,
       h("label", { class: "campo" }, "2. Celular de la clienta (si lo tiene)", celCliente),
-      foto, h("div", { class: "campo" }, "3. Saca la foto: se guarda solo", botonFoto),
-      h("div", { style: "text-align:center" }, guardar)),
+      foto, h("div", { class: "campo" }, "3. Saca la foto: se guarda solo", botonFoto)),
     L.paquetes.length ? h("div", { class: "tarjeta" },
       h("div", { class: "fila" }, h("h2", { class: "crece" }, "Ya recibidos"), unir),
       lista,
-      h("button", { class: "btn verde ancho", id: "terminar-lote", onclick: () => vistaAviso() }, "Terminar y avisar a la vendedora")) : null);
+      h("button", { class: "btn verde ancho", id: "terminar-lote", onclick: () => terminarLote(L) }, "Terminar y avisar a la vendedora")) : null);
   pintarDestino(); ajustarAlDestino();
   if (modoEtiqueta !== "qr") codigo.focus();
   if (/^[A-Z]+$/.test(codigo.value)) codigo.setSelectionRange(codigo.value.length, codigo.value.length); else codigo.select();
+}
+// Archivo 24: nadie guarda sin foto; si una foto no subió, se avisa antes de terminar
+function terminarLote(L) {
+  const sinFoto = L.paquetes.filter(p => p.estado === "pendiente" && !Number(p.num_fotos));
+  if (!sinFoto.length) return vistaAviso();
+  const cerrar = hoja("Faltan fotos", h("div", { class: "pila", id: "faltan-fotos" },
+    h("div", { class: "error-caja" }, `${sinFoto.length} paquete(s) no tienen foto: ${sinFoto.map(p => verCodigo(p.codigo)).join(", ")}.`),
+    h("p", {}, "Saca la foto de cada uno antes de terminar: toca “Tomar foto” al lado del paquete, en la lista."),
+    h("button", { class: "btn ancho", id: "faltan-fotos-volver", onclick: () => cerrar() }, "Volver y sacar las fotos"),
+    h("button", { class: "btn sec ancho", id: "faltan-fotos-igual", onclick: () => { cerrar(); vistaAviso(); } }, "Terminar igual (quedan marcados “Falta foto”)")));
 }
 function resumenPorDestino(paquetes) {
   const r = new Map();
@@ -1261,6 +1270,7 @@ async function vistaPaquete(id) {
         h("div", {}, "Recogió: " + p.retiro_nombre + (p.retiro_celular ? " · " + p.retiro_celular : "") + " · " +
           (p.retiro_firma ? "" : "entregó el punto con su enlace · ") + (p.retiro_es_titular === null || p.retiro_es_titular === undefined ? "" : p.retiro_es_titular ? "titular (su celular registrado)" : "⚠ " + (p.retiro_parentesco || "no es titular"))),
         h("div", { class: p.retiro_con_codigo ? "suave" : "error-caja" }, p.retiro_con_codigo ? "Con código para recoger" : "ENTREGADO SIN CÓDIGO")) : null,
+      p.estado === "devuelto" && p.retiro_nombre ? h("div", {}, "Lo recibió: " + p.retiro_nombre + (p.retiro_celular ? " · " + p.retiro_celular : "") + " (con firma)") : null,
       p.motivo ? h("div", {}, "Motivo: " + p.motivo) : null,
       p.intentos_fallidos >= 5 ? h("div", { class: "error-caja" }, "Bloqueado por 5 códigos incorrectos.") : null),
     p.cobro ? h("div", { class: "tarjeta", id: "det-cobro" }, h("h2", {}, "Almacenaje"), lineasCobro(p.cobro), historialCobros) : null,
@@ -1344,15 +1354,7 @@ async function vistaPaquete(id) {
         ok(await sb.from("paquetes").update({ tamano: v.tamano }).eq("id", p.id));
         toast("Tamaño cambiado", "bien"); recargar();
       }) : null,
-      puede("corregir") ? accion("Devolver a la vendedora", "sec", async () => {
-        const falta = Number(p.cobro.falta);
-        const v = await formulario("Devolver " + p.codigo, [{ clave: "motivo", etiqueta: "Motivo de la devolución", obligatorio: true },
-          ...(falta > 0 ? [{ clave: "metodo", etiqueta: `La vendedora paga ${bs(falta)} de almacenaje`, tipo: "select", opciones: [["efectivo", "Efectivo"], ["qr", "QR"]], defecto: "efectivo" }] : [])],
-          null, "Devolver");
-        if (!v) return;
-        if (v.metodo === "qr" && falta > 0) await comprobanteQR([p.id], p.codigo, "Adjunta el comprobante del almacenaje que pagó la vendedora por QR.");
-        ok(await sb.rpc("devolver_paquetes", { p_ids: [p.id], p_motivo: v.motivo, p_metodo: v.metodo || null })); toast("Devuelto a la vendedora", "bien"); recargar();
-      }) : null);
+      puede("corregir") ? accion("Devolver a la vendedora", "sec", async () => hojaDevolver(p, recargar)) : null);
     if (puede("anular")) cuerpo.append(accion("Anular (registro por error)", "rojo", async () => {
       const v = await formulario("Anular " + p.codigo, [{ clave: "motivo", etiqueta: "Motivo de la anulación", obligatorio: true }], null, "Anular");
       if (!v) return; ok(await sb.rpc("anular_paquete", { p_id: p.id, p_motivo: v.motivo })); toast("Anulado", "bien"); recargar();
@@ -1385,6 +1387,40 @@ async function vistaPaquete(id) {
   const fs = await sb.from("fotos").select("ruta").eq("paquete_id", id).is("eliminada_en", null).order("creado_en", { ascending: false });
   for (const f of fs.data || []) { const u = await urlFirmada("fotos", f.ruta); if (u) fotos.append(h("img", { src: u, alt: "Foto de " + p.codigo })); }
   if (p.retiro_firma) { const u = await urlFirmada("firmas", p.retiro_firma); if (u) fotos.append(h("img", { src: u, alt: "Firma de quien recogió" })); }
+}
+// Archivo 24: la devolución a la vendedora queda firmada, como una entrega
+function hojaDevolver(p, alTerminar) {
+  const falta = Number(p.cobro.falta);
+  const motivo = h("input", { type: "text", id: "dev-motivo", placeholder: "no la recogieron a tiempo…" });
+  const nombre = h("input", { type: "text", id: "dev-nombre", autocomplete: "off" }); nombre.value = p.vendedora || "";
+  const celular = h("input", { type: "tel", id: "dev-celular", inputMode: "numeric", autocomplete: "off" }); celular.value = soloDigitos(p.vendedora_tel || "");
+  const metodo = segmentado("dev-metodo", [["efectivo", "Efectivo"], ["qr", "QR"]], "efectivo");
+  const F = lienzoFirma(), err = h("div", { class: "error-caja", id: "dev-error", hidden: true });
+  const boton = h("button", { class: "btn ancho", id: "dev-confirmar" }, "Devolver a la vendedora");
+  boton.addEventListener("click", async () => {
+    err.hidden = true; const falla = t => { err.textContent = t; err.hidden = false; };
+    if (!motivo.value.trim()) return falla("Escribe el motivo de la devolución.");
+    if (!nombre.value.trim()) return falla("Escribe el nombre de quien recibe.");
+    if (!/^\d{6,15}$/.test(soloDigitos(celular.value))) return falla("Escribe el celular de quien recibe.");
+    if (F.vacia()) return falla("Falta la firma de quien recibe.");
+    boton.disabled = true;
+    try {
+      if (falta > 0 && metodo.valor() === "qr") await comprobanteQR([p.id], p.codigo, "Adjunta el comprobante del almacenaje que pagó la vendedora por QR.");
+      const ruta = `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}.png`;
+      ok(await sb.storage.from("firmas").upload(ruta, await F.blob(), { contentType: "image/png" }));
+      ok(await sb.rpc("devolver_paquetes", { p_ids: [p.id], p_motivo: motivo.value.trim(), p_metodo: falta > 0 ? metodo.valor() : null,
+        p_nombre: nombre.value.trim(), p_celular: soloDigitos(celular.value), p_firma: ruta }));
+      cerrar(); toast("Devuelto a la vendedora", "bien"); if (alTerminar) alTerminar();
+    } catch (e) { falla(traducir(e.message)); }
+    finally { boton.disabled = false; }
+  });
+  const cerrar = hoja("Devolver " + verCodigo(p.codigo), h("div", { class: "pila" },
+    h("label", { class: "campo" }, "Motivo de la devolución", motivo),
+    falta > 0 ? h("div", { class: "campo" }, `La vendedora paga ${bs(falta)} de almacenaje`, metodo.nodo) : null,
+    h("label", { class: "campo" }, "Nombre de quien recibe", nombre),
+    h("label", { class: "campo" }, "Celular de quien recibe", celular),
+    h("div", { class: "campo" }, h("div", { class: "fila" }, h("span", { class: "crece" }, "Firma de quien recibe"), h("button", { class: "btn sec chico", type: "button", onclick: F.limpiar }, "Borrar firma")), F.lienzo),
+    err, boton));
 }
 function lienzoFirma() {
   const c = h("canvas", { class: "firma", id: "firma", width: 600, height: 240 });
@@ -1475,7 +1511,7 @@ async function vistaEntregar(paquetes, codigoPrevio) {
         p_ids: paquetes.map(p => p.id), p_codigo: sin || !pide ? (pide ? null : (cod || null)) : cod,
         p_nombre: nombre.value.trim(), p_celular: soloDigitos(celular.value), p_es_titular: titular.value === "si",
         p_parentesco: titular.value === "no" ? parentesco.value.trim() : null, p_firma: ruta,
-        p_carnet: sin ? carnet.value.trim() : null, p_motivo: sin ? motivo.value.trim() : null, p_metodo: metodo.valor() }));
+        p_carnet: sin ? carnet.value.trim() : null, p_motivo: sin ? motivo.value.trim() : null, p_metodo: metodo.valor(), p_lugar: E.lugarId }));
       if (!r.ok && r.aviso_celular) { titular.value = "no"; revisarCelular(); falla(r.mensaje); return; }
       if (!r.ok) { falla(r.cobrar ? r.mensaje : r.mensaje + " Quedan pocos intentos antes de que se bloquee."); return; }
       cerrar(); toast(`Entregado: ${paquetes.map(p => verCodigo(p.codigo)).join(", ")}` + (Number(r.cobrado) > 0 ? ` · cobrado ${bs(r.cobrado)}` : ""), "bien"); ir("buscar");
@@ -1627,11 +1663,7 @@ VISTAS.despacho_ver = async function (m, id, desde) {
       h("div", { class: "tarjeta" }, h("span", { class: "suave" }, "Llegaron"), h("span", { class: "numero-grande", id: "desp-llegaron" }, (its.length - faltan.length) + " / " + its.length)),
       h("div", { class: "tarjeta" }, h("span", { class: "suave" }, "Faltan"), h("span", { class: "numero-grande", id: "desp-faltan", style: faltan.length ? "color:var(--mal)" : "color:var(--bien)" }, faltan.length))),
     faltan.length ? h("div", { class: "tarjeta" }, h("h2", {}, "Confirmar llegada"),
-      h("p", { class: "suave" }, "Escribe el código y presiona Enter, o toca “Llegó” en la lista."), rapido,
-      h("button", { class: "btn sec ancho", id: "desp-todos", onclick: () => intentar(async () => {
-        for (const i of faltan) ok(await sb.rpc("confirmar_llegada", { p_despacho: id, p_paquete: i.paquete_id }));
-        ir("despacho_ver", id);
-      }) }, "Llegaron todos los que faltan")) : h("div", { class: "ok-caja" }, "Llegaron todos los paquetes."),
+      h("p", { class: "suave" }, "Con el paquete en la mano, escribe su código y presiona Enter, o toca “Llegó” en la lista. Uno por uno."), rapido) : h("div", { class: "ok-caja" }, "Llegaron todos los paquetes."),
     h("div", { class: "tarjeta" }, h("h2", {}, "Paquetes"),
       h("div", { class: "rejilla2" },
         h("a", { class: "btn verde chico", id: "desp-compartir", target: "_blank", rel: "noopener", href: "https://wa.me/?text=" + encodeURIComponent(textoLista) }, "Compartir lista por WhatsApp"),
@@ -1655,6 +1687,7 @@ VISTAS.despacho_ver = async function (m, id, desde) {
 VISTAS.mas = async function (m) {
   const op = (id, titulo, detalle, vista) => h("div", { class: "tarjeta toca", id, onclick: () => ir(vista) }, h("strong", {}, titulo), h("span", { class: "suave" }, detalle));
   const admin = [
+    puede("ver_caja") ? op("mas-resumen-dia", "🧾 Resumen del día", "Anulaciones, descuentos, entregas sin código, cambios y enlaces", "resumen_dia") : null,
     puede("ver_caja") ? op("mas-cuentas", "🤝 Cuentas con aliados", "Cuánto te dan y cuánto les das, por semana", "cuentas") : null,
     puede("configurar") ? op("mas-precios", "🏷️ Precios y promociones", "Tamaños, precios especiales y promociones", "precios") : null,
     puede("configurar") ? op("mas-etiquetas", "🏷️ Etiquetas QR", "Imprimir planchas de 30 etiquetas", "etiquetas") : null,
@@ -1669,10 +1702,82 @@ VISTAS.mas = async function (m) {
     op("mas-alianzas", "🚚 Enviar a aliados", "Correos, Ceibo, San Francisco y los demás", "alianzas"),
     op("mas-caja", "💰 " + (puede("ver_caja") ? "Caja" : "Mi caja"), puede("ver_caja") ? "Lo cobrado por día y por trabajador" : "Lo que cobraste hoy, en efectivo y QR", "caja"),
     op("mas-resumen", "📊 Resumen de paquetes", "Cuántos hay en cada lugar y cuáles llevan más días", "resumen"),
+    op("mas-conteo", "📋 Contar estante", "Escanea todo lo del local y mira qué falta y qué sobra", "conteo"),
     op("mas-vendedoras", "🏪 Vendedoras", "Su enlace para ver sus paquetes y códigos", "vendedoras"),
     admin.length ? h("h2", { style: "margin-top:8px" }, "Administración") : null,
     ...admin,
     h("button", { class: "btn sec ancho", onclick: salir }, "Cerrar sesión"));
+};
+// Archivo 24: contar el estante
+VISTAS.conteo = async function (m) {
+  const cab = volverMas("Contar estante");
+  const l = lugar(E.lugarId) || {};
+  if (l.tipo !== "local" || l.practica) return pon(m, cab, h("p", { class: "aviso-caja" }, "El conteo se hace en un local de Bunny Express."));
+  const vistos = new Set();
+  const manual = h("input", { type: "text", id: "conteo-codigo", class: "codigo", placeholder: "Código del paquete", autocomplete: "off", autocapitalize: "characters" });
+  const cuenta = h("span", { class: "numero-grande", id: "conteo-cuenta" }, "0");
+  const ultimos = h("div", { class: "suave", id: "conteo-ultimos" });
+  const anotar = t => {
+    const c = limpiarCodigo(t);
+    if (!esCodigoPaquete(c)) return { mal: "Eso no es un código de paquete" };
+    const nuevo = !vistos.has(c); vistos.add(c);
+    cuenta.textContent = String(vistos.size); ultimos.textContent = "Últimos: " + [...vistos].slice(-5).reverse().map(verCodigo).join(", ");
+    return nuevo ? `${verCodigo(c)} (${vistos.size})` : `${verCodigo(c)} ya estaba contado`;
+  };
+  manual.addEventListener("keydown", e => { if (e.key !== "Enter") return; const r = anotar(manual.value); if (r && r.mal) toast(r.mal, "mal"); manual.value = ""; });
+  const esc = botonEscanear("Escanear paquetes del estante", "conteo-escanear", () => escanear("Contar " + l.nombre, anotar));
+  const res = h("div", { class: "pila", id: "conteo-resultado" });
+  const terminar = h("button", { class: "btn verde ancho", id: "conteo-terminar" }, "Terminar y comparar");
+  terminar.addEventListener("click", () => intentar(async () => {
+    if (!vistos.size) throw new Error("Todavía no contaste ningún paquete.");
+    const r = ok(await sb.rpc("guardar_conteo", { p_lugar: E.lugarId, p_codigos: [...vistos] }));
+    const malo = r.faltan.length || r.sobran.length;
+    pon(res,
+      h("div", { class: malo ? "aviso-caja" : "ok-caja", id: "conteo-resumen" }, `Contaste ${r.escaneados}. BRINCO esperaba ${r.esperados} aquí y encontraste ${r.encontrados}.` + (malo ? "" : " Todo cuadra.")),
+      r.faltan.length ? h("div", { class: "tarjeta", id: "conteo-faltan" }, h("h2", { style: "color:var(--mal)" }, `Faltan ${r.faltan.length}`),
+        h("p", { class: "suave" }, "BRINCO dice que están aquí, pero no los contaste. Búscalos; si no aparecen, avisa a administración."),
+        h("div", { class: "lista-simple" }, r.faltan.map(x => h("div", { class: "fila" }, h("span", { class: "cod" }, verCodigo(x.codigo)), h("span", { class: "crece suave" }, `${x.vendedora} · ${x.destino} · recibido ${fecha(x.recibido)}`))))) : null,
+      r.sobran.length ? h("div", { class: "tarjeta", id: "conteo-sobran" }, h("h2", {}, `Sobran ${r.sobran.length}`),
+        h("p", { class: "suave" }, "Están en el estante, pero BRINCO no los tiene aquí."),
+        h("div", { class: "lista-simple" }, r.sobran.map(x => h("div", { class: "fila" }, h("span", { class: "cod" }, verCodigo(x.codigo)), h("span", { class: "crece suave" }, x.situacion))))) : null,
+      h("p", { class: "suave" }, "El conteo quedó guardado con tu nombre y la hora."));
+    vistos.clear(); cuenta.textContent = "0"; ultimos.textContent = "";
+  }, terminar));
+  const hist = ok(await sb.rpc("conteos_lugar", { p_lugar: E.lugarId }));
+  pon(m, cab, h("p", { class: "suave" }, `Escanea o escribe cada paquete que está en el estante de ${l.nombre}. Al terminar, BRINCO te dice qué falta y qué sobra.`),
+    h("div", { class: "tarjeta" }, esc, h("label", { class: "campo" }, "O escribe el código y presiona Enter", manual),
+      h("div", { class: "fila" }, h("span", { class: "crece" }, "Contados"), cuenta), ultimos, terminar),
+    res,
+    hist.length ? h("div", { class: "tarjeta", id: "conteo-historial" }, h("h2", {}, "Conteos anteriores"), h("div", { class: "lista-simple" }, hist.map(x => h("div", { class: "fila" },
+      h("span", { class: "crece" }, fecha(x.fecha) + " · " + (x.quien || "?")), h("span", {}, x.faltan || x.sobran ? `faltan ${x.faltan} · sobran ${x.sobran}` : "cuadró"))))) : null);
+};
+// Archivo 24: resumen del día para el administrador
+const NOMBRE_TABLA = { ajustes: "Ajuste", lugares: "Lugar", precios_especiales: "Precio especial", promociones: "Promoción", series: "Letra", perfiles: "Usuario", feriados: "Feriado" };
+VISTAS.resumen_dia = async function (m) {
+  const cab = volverMas("Resumen del día");
+  const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/La_Paz" });
+  const dia = h("input", { type: "date", id: "rd-dia", value: hoy, max: hoy });
+  const cont = h("div", { class: "pila", id: "rd-contenido" });
+  const sec = (id, titulo, items, linea) => h("div", { class: "tarjeta", id }, h("h2", {}, `${titulo} (${items.length})`),
+    items.length ? h("div", { class: "lista-simple" }, items.map(x => h("div", {}, linea(x)))) : h("p", { class: "suave" }, "Nada."));
+  const q = x => (x.quien || "?") + " · " + hora(x.hora);
+  const cods = x => (x.codigos || []).map(verCodigo).join(", ");
+  const pintar = () => intentar(async () => {
+    const r = ok(await sb.rpc("resumen_dia", { p_dia: dia.value }));
+    pon(cont,
+      sec("rd-anulaciones", "Anulaciones", r.anulaciones, x => `${verCodigo(x.codigo)}: ${x.motivo || ""} · ${q(x)}`),
+      sec("rd-descuentos", "Descuentos", r.descuentos, x => `${verCodigo(x.codigo)}: ${bs(x.monto)} · ${x.motivo || ""} · ${q(x)}`),
+      sec("rd-sin-codigo", "Entregas sin código", r.sin_codigo, x => `${cods(x)} a ${x.nombre} (carnet ${x.carnet || "?"}): ${x.motivo || ""} · ${q(x)}`),
+      sec("rd-devoluciones", "Devoluciones a vendedoras", r.devoluciones, x => `${cods(x)} a ${x.nombre}: ${x.motivo || ""} · ${q(x)}`),
+      sec("rd-cambios", "Cambios de destino sin cobro", r.cambios_gratis, x => `${verCodigo(x.codigo)}: ${x.nota || ""} · ${q(x)}`),
+      sec("rd-cierres", "Cierres de caja con faltante", r.cierres_con_faltante, x => `${x.quien || "?"}: faltan ${bs(-Number(x.diferencia))}${x.nota ? " · " + x.nota : ""} · ${hora(x.hora)}`),
+      sec("rd-config", "Cambios de configuración, precios, QR y permisos", r.configuracion, x => `${NOMBRE_TABLA[x.tabla] || x.tabla} ${x.que || ""}${x.campos && x.campos.length ? " (" + x.campos.join(", ") + ")" : ""} · ${x.accion === "INSERT" ? "nuevo" : "cambio"} · ${q(x)}`),
+      sec("rd-enlaces", "Enlaces secretos", r.enlaces, x => `${x.accion === "renovado" ? "Enlace NUEVO de" : "Pidió el enlace de"} ${x.de || "?"} · ${q(x)}`),
+      sec("rd-conteos", "Conteos de estante", r.conteos, x => `${x.lugar}: faltan ${x.faltan} · sobran ${x.sobran} · ${q(x)}`));
+  });
+  dia.addEventListener("change", pintar);
+  pon(m, cab, h("label", { class: "campo" }, "Día", dia), cont);
+  await pintar();
 };
 function volverMas(titulo) {
   E.pestana = "mas"; document.getElementById("tab-mas").classList.add("activa");
@@ -2409,7 +2514,8 @@ async function paginaPunto(enlace, pestana) {
 
   const vistaLlegando = () => {
     if (!d.llegando.length) return [h("p", { class: "suave" }, "No hay paquetes en camino a " + d.punto + ".")];
-    const marcas = new Map(d.llegando.map(p => [p.id, h("input", { type: "checkbox", checked: true, "aria-label": "Llegó " + p.codigo })]));
+    const marcas = new Map(d.llegando.map(p => [p.id, h("input", { type: "checkbox", checked: false, "aria-label": "Llegó " + p.codigo })]));
+    const marcarCod = h("input", { type: "text", id: "punto-llego-codigo", class: "codigo", placeholder: "Código del paquete", autocomplete: "off", autocapitalize: "characters" });
     const boton = h("button", { class: "btn verde ancho", id: "punto-confirmar" });
     const act = () => { const n = [...marcas.values()].filter(c => c.checked).length; boton.textContent = `Confirmar llegada (${n} de ${d.llegando.length})`; boton.disabled = n === 0; };
     marcas.forEach(c => c.addEventListener("change", act));
@@ -2419,12 +2525,16 @@ async function paginaPunto(enlace, pestana) {
       const faltan = d.llegando.length - ids.length;
       toast(`Llegaron ${n}` + (faltan ? ` · faltan ${faltan}` : ""), "bien"); recargar("aqui");
     }, boton));
+    const marcarUno = t => {
+      const c = limpiarCodigo(t), p = d.llegando.find(x => x.codigo === c || x.codigo_anterior === c);
+      if (!p) return { mal: verCodigo(c) + " no viene en este envío" };
+      marcas.get(p.id).checked = true; act(); return verCodigo(c) + " marcado";
+    };
+    marcarCod.addEventListener("keydown", e => { if (e.key !== "Enter") return; const r = marcarUno(marcarCod.value); toast(r.mal || r, r.mal ? "mal" : "bien"); marcarCod.value = ""; });
     act();
     return [
-      h("p", {}, "Todos vienen marcados. ", h("strong", {}, "Desmarca solo los que NO llegaron"), " y toca Confirmar."),
-      h("div", { class: "fila" },
-        h("button", { class: "btn sec chico", onclick: () => { marcas.forEach(c => { c.checked = true; }); act(); } }, "Marcar todos"),
-        h("button", { class: "btn sec chico", onclick: () => { marcas.forEach(c => { c.checked = false; }); act(); } }, "Desmarcar todos")),
+      h("p", {}, "Marca ", h("strong", {}, "uno por uno"), " los paquetes que tienes en la mano: escribe o escanea su código, o toca su casilla. Los que no marques quedan como que no llegaron."),
+      h("div", { class: "tarjeta" }, botonEscanear("Escanear los paquetes que llegaron", "punto-llego-escanear", () => escanear("Paquetes que llegaron", marcarUno)), marcarCod),
       h("div", { class: "tarjeta" }, h("div", { class: "lista-simple", id: "punto-llegando" }, d.llegando.map(p => h("label", { class: "fila marca-check" },
         marcas.get(p.id), h("span", { class: "cod" }, p.codigo), h("span", { class: "crece suave" }, p.tienda + " · " + nombreTam(p.tamano)))))),
       boton];
@@ -2549,11 +2659,14 @@ VISTAS.inicio = async function (m) {
     cuenta(sb.from("paquetes").select("id", { count: "exact", head: true }).eq("ubicacion_id", E.lugarId).eq("estado", "pendiente").lt("creado_en", hace(30)))]);
   const cambiosPedidos = aqui.practica ? 0 : await cuenta(sb.from("cambios_destino").select("id,paquetes!inner(ubicacion_id)", { count: "exact", head: true })
     .eq("estado", "pendiente").eq("paquetes.ubicacion_id", E.lugarId));
+  const caminoViejos = aqui.practica ? [] : await sb.rpc("en_camino_viejos").then(r => r.data || []);
   let porConfirmar = 0;
   if (llegan.length) porConfirmar = await cuenta(sb.from("despacho_items").select("paquete_id", { count: "exact", head: true }).in("despacho_id", llegan.map(d => d.id)).eq("recibido", false));
   const tareas = [];
   const t = (ico, texto, accion, id) => tareas.push(h("div", { class: "tarea", id, onclick: accion }, h("span", { style: "font-size:22px" }, ico), h("span", { class: "crece" }, texto), h("span", { class: "suave" }, "›")));
   if (cambiosPedidos) t("🟡", `${cambiosPedidos} cambio(s) de destino pedidos por vendedoras: pega la etiqueta nueva`, () => intentar(hojaCambios), "tarea-cambios");
+  if (caminoViejos.length) t("🚨", `${caminoViejos.length} paquete(s) llevan más de 2 días "en camino": revisa dónde están`, () => hoja("En camino hace más de 2 días", h("div", { class: "lista-simple", id: "camino-viejos" },
+    caminoViejos.map(x => h("div", { class: "fila" }, h("span", { class: "cod" }, verCodigo(x.codigo)), h("span", { class: "crece suave" }, `${x.origen} → ${x.destino} · salió ${fecha(x.salio)}`))))), "tarea-camino-viejos");
   if (porConfirmar) t("⬇️", `${porConfirmar} paquete(s) están llegando aquí: confírmalos`, () => ir("despacho"), "tarea-llegan");
   if (para30) t("🔴", `${para30} con 30 días o más: devolver a la vendedora`, () => ir("resumen"), "tarea-30");
   else if (viejos) t("⏰", `${viejos} llevan más de 7 días aquí`, () => ir("resumen"), "tarea-viejos");
