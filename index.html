@@ -552,33 +552,41 @@ function pedirComprobante(codigo, detalle) {
   return new Promise(resolver => {
     let archivo = null, listo = false;
     const vista = h("div", { id: "comprobante-vista" });
-    const aceptar = h("button", { class: "btn ancho", id: "comprobante-aceptar", disabled: true }, "Aplicar el cambio");
+    const aceptar = h("button", { class: "btn ancho", id: "comprobante-aceptar", disabled: true }, "Usar este comprobante");
+    const operacion = h("input", { type: "text", id: "comprobante-operacion", autocomplete: "off", placeholder: "Ej: 123456789" });
+    const revisar = () => { aceptar.disabled = !(archivo && limpiarOperacion(operacion.value).length >= 4); };
+    operacion.addEventListener("input", revisar);
     const elegir = (capturar, texto, id) => {
       const entrada = h("input", { type: "file", accept: "image/*", hidden: true, capture: capturar ? "environment" : null });
       const b = h("button", { class: "btn sec ancho", type: "button", id }, texto);
       b.addEventListener("click", () => { entrada.value = ""; entrada.click(); });
       entrada.addEventListener("change", () => {
         const a = entrada.files[0]; if (!a) return;
-        archivo = a; aceptar.disabled = false;
+        archivo = a; revisar();
         pon(vista, h("img", { src: URL.createObjectURL(a), alt: "Comprobante", class: "foto-grande" }));
       });
       return h("div", {}, b, entrada);
     };
-    aceptar.addEventListener("click", () => { listo = true; cerrar(); resolver(archivo); });
+    aceptar.addEventListener("click", () => { listo = true; cerrar(); resolver({ archivo, operacion: limpiarOperacion(operacion.value) }); });
     const cerrar = hoja("Comprobante del pago QR · " + verCodigo(codigo), h("div", { class: "pila" },
       h("p", {}, detalle || "Adjunta el comprobante del pago por QR. Revisa que el monto sea correcto y, si lo pusieron, el código del paquete en la glosa."),
       elegir(false, "🖼️ Elegir de la galería (captura de WhatsApp)", "comprobante-galeria"),
       elegir(true, "📷 Sacar foto", "comprobante-foto"),
-      vista, aceptar), () => { if (!listo) resolver(null); });
+      vista,
+      h("label", { class: "campo" }, "Número de operación del comprobante", operacion),
+      h("p", { class: "suave" }, "Cópialo de la captura: sale como Nro. de operación, transacción o referencia. Cada pago tiene el suyo y BRINCO no deja usar el mismo dos veces."),
+      aceptar), () => { if (!listo) resolver(null); });
   });
 }
 // Todo cobro por QR lleva comprobante (archivo 19): se sube y se deja listo para el cobro
+// Archivo 22: además de la captura, el número de operación del banco
+function limpiarOperacion(t) { return String(t || "").replace(/[^0-9a-z]/gi, "").toUpperCase(); }
 async function comprobanteQR(ids, codigo, detalle) {
-  const a = await pedirComprobante(codigo, detalle);
-  if (!a) throw new Error("Sin comprobante no se guarda el pago por QR.");
-  const blob = await comprimirFoto(a), ruta = `comprobantes/${ids[0]}/${Date.now()}.jpg`;
+  const r = await pedirComprobante(codigo, detalle);
+  if (!r) throw new Error("Sin comprobante no se guarda el pago por QR.");
+  const blob = await comprimirFoto(r.archivo), ruta = `comprobantes/${ids[0]}/${Date.now()}.jpg`;
   ok(await sb.storage.from("fotos").upload(ruta, blob, { contentType: "image/jpeg" }));
-  ok(await sb.rpc("preparar_comprobante", { p_ids: ids, p_ruta: ruta }));
+  ok(await sb.rpc("preparar_comprobante", { p_ids: ids, p_ruta: ruta, p_operacion: r.operacion }));
   return ruta;
 }
 // Historial del número de la clienta (archivo 20)
@@ -587,6 +595,7 @@ function lineasRegistroClienta(reg, conOrigen) {
   const ORIGEN = { recepcion: "al recibir", enlace: "la vendedora", brinco: "Bunny Express" };
   return h("div", { class: "suave registro-clienta", style: "font-size:13px" }, reg.map(r => h("div", {},
     r.tipo === "numero" ? `📱 Número ${r.numero || "—"} · ${fecha(r.fecha || r.creado_en)}` + (conOrigen ? ` · puso: ${ORIGEN[r.origen] || r.origen}` : "")
+    : r.tipo === "codigo_nuevo" ? `🔑 Código para recoger nuevo por el cambio de número · ${fecha(r.fecha || r.creado_en)} (el anterior ya no sirve)`
                         : `✉️ Código enviado a ${r.numero || "sin número"} · ${fecha(r.fecha || r.creado_en)}`)));
 }
 function hojaQrPago(codigo) {
@@ -1273,11 +1282,8 @@ async function vistaPaquete(id) {
         const cobrar = cambioEtiqueta > 0 && v.por_que === "pago";
         const args = { p_id: p.id, p_codigo: v.codigo, p_cobrar: cobrar, p_metodo: cobrar ? (v.metodo || "efectivo") : null };
         if (cobrar && args.p_metodo === "qr") {
-          const a = await pedirComprobante(p.codigo, `Adjunta el comprobante del ${bs(cambioEtiqueta)} del cambio de destino. Revisa el monto y que diga el código del paquete en la glosa.`);
-          if (!a) return toast("Sin comprobante no se hace el cambio.", "mal");
-          const blob = await comprimirFoto(a), ruta = `comprobantes/${p.id}/${Date.now()}.jpg`;
-          ok(await sb.storage.from("fotos").upload(ruta, blob, { contentType: "image/jpeg" }));
-          args.p_comprobante = ruta;
+          try { args.p_comprobante = await comprobanteQR([p.id], p.codigo, `Adjunta el comprobante del ${bs(cambioEtiqueta)} del cambio de destino. Revisa el monto y que diga el código del paquete en la glosa.`); }
+          catch (e) { if (/Sin comprobante/.test(e.message)) return toast("Sin comprobante no se hace el cambio.", "mal"); throw e; }
         }
         if (v.destino_id) args.p_destino = Number(v.destino_id);
         const nuevo = ok(await sb.rpc("cambiar_destino", args));
@@ -1293,7 +1299,8 @@ async function vistaPaquete(id) {
         if (!v) return;
         ok(await sb.from("paquetes").update({ cliente_nombre: v.cliente_nombre || null,
           cliente_tel: soloDigitos(v.cliente_tel) || null, notas: v.notas || null }).eq("id", p.id));
-        toast("Guardado", "bien"); recargar();
+        const cambioNumero = p.cliente_tel && (soloDigitos(v.cliente_tel) || null) !== p.cliente_tel;
+        toast(cambioNumero ? "Guardado. Por el cambio de número, el paquete tiene un código para recoger nuevo: avisa a la vendedora." : "Guardado", "bien"); recargar();
       }),
       Number(p.cobro.falta) > 0 && !almacenajeDelAliado(p.destino_id) ? h("div", { class: "rejilla2" },
         ...[["efectivo", "efectivo"], ["qr", "QR"]].map(([m, t]) => {
@@ -1647,6 +1654,45 @@ function volverMas(titulo) {
   E.pestana = "mas"; document.getElementById("tab-mas").classList.add("activa");
   return h("div", { class: "fila" }, h("h1", { class: "crece" }, titulo), h("button", { class: "btn sec chico", onclick: () => ir("mas") }, "Volver"));
 }
+// Archivo 22: cierre de caja por turno
+async function cerrarCaja(alTerminar) {
+  const a = ok(await sb.rpc("mi_caja_abierta"));
+  const v = await formulario("Cerrar caja", [
+    { clave: "contado", etiqueta: "¿Cuánto efectivo tienes?", tipo: "dinero", obligatorio: true, placeholder: "Ej: 45 o 45,50",
+      ayuda: `Cuenta los billetes y monedas que cobraste desde ${fecha(a.desde)}, sin el sencillo con que empezaste.` },
+    { clave: "nota", etiqueta: "Nota (opcional, por ejemplo si ya entregaste plata a alguien)", tipo: "area" }], null, "Cerrar caja");
+  if (!v) return;
+  const n = numero(v.contado);
+  if (!Number.isFinite(n) || n < 0) return toast("Escribe el monto contado, por ejemplo 45 o 45,50.", "mal");
+  const r = ok(await sb.rpc("cerrar_caja", { p_contado: n, p_nota: v.nota || null }));
+  const dif = Number(r.diferencia);
+  hoja("Caja cerrada", h("div", { class: "pila", id: "cierre-resultado" },
+    h("p", {}, `Desde ${fecha(r.desde)} cobraste ${bs(r.esperado)} en efectivo (${r.cobros} cobro(s)). Contaste ${bs(r.contado)}.`),
+    h("div", { class: dif < 0 ? "error-caja" : dif > 0 ? "aviso-caja" : "ok-caja", id: "cierre-diferencia" },
+      dif < 0 ? `Faltan ${bs(-dif)}.` : dif > 0 ? `Sobran ${bs(dif)}.` : "La caja cuadra."),
+    h("p", { class: "suave" }, "El cierre quedó guardado con tu nombre y la hora, y no se puede borrar.")));
+  if (alTerminar) await alTerminar();
+}
+function tarjetaCierres(c) {
+  const dif = x => { const d = Number(x.diferencia); return h("strong", { style: d < 0 ? "color:var(--mal)" : d > 0 ? "color:#8a5a00" : "color:var(--bien)" }, d < 0 ? "Faltan " + bs(-d) : d > 0 ? "Sobran " + bs(d) : "Cuadra"); };
+  return h("div", { class: "tarjeta", id: "caja-cierres" }, h("h2", {}, "Cierres de caja"),
+    c.cierres.length ? h("div", { class: "lista-simple" }, c.cierres.map(x => h("div", { class: "fila" + (Number(x.diferencia) < 0 ? " cierre-falta" : "") },
+      h("div", { class: "crece" }, h("strong", {}, x.trabajador || "?"), " · " + hora(x.hasta),
+        h("div", { class: "suave" }, `Cobró ${bs(x.esperado)} en efectivo · contó ${bs(x.contado)}` + (x.nota ? " · " + x.nota : ""))), dif(x))))
+      : h("p", { class: "suave" }, "Nadie cerró caja este día."),
+    c.sin_cerrar.length ? h("div", { class: "aviso-caja", id: "caja-sin-cerrar" }, h("strong", {}, "Efectivo sin cerrar ahora: "),
+      c.sin_cerrar.map(x => `${x.trabajador} ${bs(x.esperado)} (desde ${fecha(x.desde)})`).join(" · ")) : null);
+}
+// Archivo 22: un pago QR con su botón Revisado ✓
+function filaPagoQR(g, repintar) {
+  const marcar = valor => intentar(async () => { ok(await sb.rpc("marcar_qr_revisado", { p_operacion: g.operacion, p_revisado: valor })); await repintar(); });
+  return h("div", { class: "fila pago-qr" },
+    h("div", { class: "crece" }, h("strong", {}, "Op. " + g.operacion), " · " + bs(g.monto) + ((g.codigos || []).length ? " · " + g.codigos.map(verCodigo).join(", ") : ""),
+      h("div", { class: "suave" }, fecha(g.fecha) + " · cobró " + (g.trabajador || "?") + (g.revisado ? " · ✓ revisado por " + (g.revisado_por || "?") : ""))),
+    h("a", { class: "btn sec chico", href: urlFoto(g.ruta), target: "_blank", rel: "noopener" }, "Ver"),
+    g.revisado ? h("button", { class: "btn sec chico", onclick: () => marcar(false) }, "Quitar ✓")
+               : h("button", { class: "btn verde chico", id: "revisar-" + g.operacion, onclick: () => marcar(true) }, "Revisado ✓"));
+}
 VISTAS.caja = async function (m) {
   const cab = volverMas("Caja");
   const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/La_Paz" });
@@ -1656,8 +1702,10 @@ VISTAS.caja = async function (m) {
     const cs = ok(await sb.from("cobros_detalle").select("*").eq("dia", dia.value).neq("metodo", "punto").eq("practica", esPractica()).order("creado_en", { ascending: false }).limit(2000));
     const suma = f => cs.filter(f).reduce((a, c) => a + Number(c.monto), 0);
     const idsQR = cs.filter(c => c.metodo === "qr").map(c => c.id);
-    const comprobantes = new Map();
-    for (let i = 0; i < idsQR.length; i += 200) { const r = await sb.from("cobros").select("id,comprobante").in("id", idsQR.slice(i, i + 200)); for (const x of r.data || []) if (x.comprobante) comprobantes.set(x.id, x.comprobante); }
+    const comprobantes = new Map(), operaciones = new Map();
+    const jefe = puede("ver_caja");
+    const [qrJefe, cierres] = jefe ? await Promise.all([sb.rpc("pagos_qr_caja", { p_dia: dia.value }).then(ok), sb.rpc("cierres_caja_dia", { p_dia: dia.value }).then(ok)]) : [null, null];
+    for (let i = 0; i < idsQR.length; i += 200) { const r = await sb.from("cobros").select("id,comprobante,operacion").in("id", idsQR.slice(i, i + 200)); for (const x of r.data || []) { if (x.comprobante) comprobantes.set(x.id, x.comprobante); if (x.operacion) operaciones.set(x.id, x.operacion); } }
     const todosQR = cs.filter(c => c.metodo === "qr"), sinComp = todosQR.filter(c => !comprobantes.get(c.id)).length;
     const ef = suma(c => c.metodo === "efectivo"), qr = suma(c => c.metodo === "qr"), de = suma(c => c.metodo === "descuento");
     const porTrab = new Map();
@@ -1682,10 +1730,18 @@ VISTAS.caja = async function (m) {
           h("div", { class: "lista-simple" }, [...por.entries()].map(([n, t]) => h("div", { class: "fila" }, h("strong", { class: "crece" }, n || "?"),
             h("span", {}, `${t.n} cambio(s) · Efectivo ${bs(t.ef)} · QR ${bs(t.qr)}`)))));
       })(),
-      todosQR.length ? h("div", { class: "tarjeta", id: "caja-qr-lista" }, h("h2", {}, `Pagos por QR para cuadrar con el banco: ${todosQR.length} · ${bs(qr)}`),
+      jefe ? tarjetaCierres(cierres) : null,
+      jefe && qrJefe.pendientes.length ? h("div", { class: "tarjeta aviso-caja", id: "caja-qr-pendientes" },
+        h("h2", {}, `⚠ ${qrJefe.pendientes.length} pago(s) QR de días anteriores sin revisar`),
+        h("p", {}, "Búscalos en tu banco por número de operación. Si no llegaron, habla con quien cobró."),
+        h("div", { class: "lista-simple" }, qrJefe.pendientes.map(g => filaPagoQR(g, pintar)))) : null,
+      jefe ? h("div", { class: "tarjeta", id: "caja-qr-revisar" }, h("h2", {}, `Pagos QR de este día: ${qrJefe.dia.length} · revisados ${qrJefe.dia.filter(g => g.revisado).length}`),
+        qrJefe.dia.length ? h("div", { class: "lista-simple" }, qrJefe.dia.map(g => filaPagoQR(g, pintar))) : h("p", { class: "suave" }, "No hubo pagos QR este día."),
+        todosQR.filter(c => !operaciones.get(c.id)).length ? h("p", { class: "suave" }, `${todosQR.filter(c => !operaciones.get(c.id)).length} cobro(s) QR de antes de este cambio no tienen número de operación.`) : null) : null,
+      !jefe && todosQR.length ? h("div", { class: "tarjeta", id: "caja-qr-lista" }, h("h2", {}, `Pagos por QR para cuadrar con el banco: ${todosQR.length} · ${bs(qr)}`),
         sinComp ? h("p", { class: "aviso-caja" }, `${sinComp} sin comprobante (de antes de este cambio, o revisar).`) : null,
         h("div", { class: "lista-simple" }, todosQR.map(c => h("div", { class: "fila" },
-          h("div", { class: "crece" }, h("strong", {}, verCodigo(c.codigo)), " · " + bs(c.monto) + (c.motivo ? " · " + c.motivo : ""),
+          h("div", { class: "crece" }, h("strong", {}, verCodigo(c.codigo)), " · " + bs(c.monto) + (operaciones.get(c.id) ? " · Op. " + operaciones.get(c.id) : "") + (c.motivo ? " · " + c.motivo : ""),
             h("div", { class: "suave" }, hora(c.creado_en) + " · " + (c.cobro_por || "?"))),
           comprobantes.get(c.id) ? h("a", { class: "btn sec chico", href: urlFoto(comprobantes.get(c.id)), target: "_blank", rel: "noopener" }, "Ver comprobante")
             : h("span", { class: "chip" }, "sin comprobante"))))) : null,
@@ -1697,7 +1753,19 @@ VISTAS.caja = async function (m) {
           : h("p", { class: "suave" }, "No hay cobros este día.")));
   });
   dia.addEventListener("change", pintar);
-  pon(m, cab, puede("ver_caja") ? null : h("p", { class: "suave" }, "Ves solo lo que cobraste tú."), h("label", { class: "campo" }, "Día", dia), cont);
+  const botonCierre = h("button", { class: "btn verde ancho", id: "caja-cerrar" }, "💵 Cerrar caja (contar mi efectivo)");
+  botonCierre.addEventListener("click", () => intentar(() => cerrarCaja(pintar), botonCierre));
+  const busca = h("input", { type: "text", id: "caja-qr-buscar", placeholder: "Número de operación", autocomplete: "off" });
+  const resBusca = h("div", { id: "caja-qr-resultados" });
+  const buscar = () => intentar(async () => {
+    if (limpiarOperacion(busca.value).length < 3) return pon(resBusca, h("p", { class: "suave" }, "Escribe al menos 3 letras o números."));
+    const r = ok(await sb.rpc("pagos_qr_caja", { p_dia: dia.value, p_buscar: busca.value }));
+    pon(resBusca, r.buscar && r.buscar.length ? h("div", { class: "lista-simple" }, r.buscar.map(g => filaPagoQR(g, buscar))) : h("p", { class: "suave" }, "No hay pagos QR con ese número."));
+  });
+  busca.addEventListener("keydown", e => { if (e.key === "Enter") buscar(); });
+  pon(m, cab, puede("ver_caja") ? null : h("p", { class: "suave" }, "Ves solo lo que cobraste tú."), botonCierre, h("label", { class: "campo" }, "Día", dia), cont,
+    puede("ver_caja") ? h("div", { class: "tarjeta" }, h("h2", {}, "Buscar un pago QR"),
+      h("div", { class: "fila" }, h("div", { class: "crece" }, busca), h("button", { class: "btn sec chico", id: "caja-qr-boton-buscar", onclick: buscar }, "Buscar")), resBusca) : null);
   await pintar();
 };
 VISTAS.precios = async function (m) {
@@ -2218,7 +2286,13 @@ async function paginaVendedora(enlace) {
     guardar.addEventListener("click", () => intentar(async () => {
       const t = soloDigitos(cel.value);
       if (t && !/^\d{8}$/.test(t)) throw new Error("El celular debe tener 8 números.");
+      const antes = p.cliente_tel || "";
       const r = ok(await sb.rpc("guardar_clienta", { p_enlace: enlace, p_codigo: p.codigo, p_nombre: ali.value, p_celular: t }));
+      if (antes && (r.cliente_tel || "") !== antes) {
+        enviados.delete(p.codigo); try { localStorage.setItem(claveEnv, JSON.stringify([...enviados])); } catch {}
+        toast(`Número cambiado. ${verCodigo(p.codigo)} tiene un código para recoger NUEVO: mándaselo a tu clienta. El anterior ya no sirve.`, "bien");
+        return paginaVendedora(enlace);
+      }
       Object.assign(p, { cliente_nombre: r.cliente_nombre, cliente_tel: r.cliente_tel });
       await cargarClienta();
       toast("Guardado", "bien"); pintar();
@@ -2236,7 +2310,7 @@ async function paginaVendedora(enlace) {
       p.retiro && ex.se_puede ? lineaCambiarWhatsapp(p.codigo, extra.whatsapp, extra.precio) : null,
       p.retiro ? h("div", { class: "campo" }, "Tu clienta", h("div", { class: "fila" }, h("span", { class: "crece" }, ali), h("span", { class: "crece" }, cel), guardar)) : null,
       p.retiro && cl.bloqueado ? h("div", { class: "aviso-caja", style: "font-size:14px" }, "🔒 Este número ya se cambió una vez y quedó bloqueado. Para cambiarlo, escribe a Bunny Express.") : null,
-      p.retiro && !cl.bloqueado && numeros === 1 ? h("div", { class: "suave", style: "font-size:13px" }, "Puedes cambiar el número una sola vez.") : null,
+      p.retiro && !cl.bloqueado && numeros === 1 ? h("div", { class: "suave", style: "font-size:13px" }, "Puedes cambiar el número una sola vez. Si lo cambias, el paquete tendrá un código para recoger nuevo y el anterior dejará de servir.") : null,
       p.retiro ? lineasRegistroClienta(cl.registro, false) : null,
       p.retiro ? h("div", { class: "fila" },
         h("a", { class: "btn verde chico crece", href: `https://wa.me/${tel}?text=` + encodeURIComponent(msgClienta), target: "_blank", rel: "noopener", onclick: () => { marcarEnviado(p.codigo); anotarEnvio(p.codigo); setTimeout(pintar, 300); } },
